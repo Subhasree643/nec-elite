@@ -1,0 +1,31 @@
+{
+  "name": "nec-elite-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "NEC Elite Student Training Platform - National Engineering College",
+  "workspaces": [
+    "packages/*",
+    "backend",
+    "web",
+    "mobile"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build:packages": "npm run build --workspace=packages/constants && npm run build --workspace=packages/shared-types && npm run build --workspace=packages/validation && npm run build --workspace=packages/api-client",
+    "dev:backend": "npm run dev --workspace=backend",
+    "dev:web": "npm run dev --workspace=web",
+    "dev:mobile": "npm run start --workspace=mobile",
+    "dev:mobile:web": "npm run web --workspace=mobile",
+    "build:backend": "npm run build:packages && npm run build --workspace=backend",
+    "build:web": "npm run build:packages && npm run build --workspace=web",
+    "typecheck": "npm run build:packages && npm run typecheck --workspace=backend && npm run typecheck --workspace=web && npm run typecheck --workspace=mobile",
+    "migrate": "npm run migrate --workspace=backend",
+    "seed": "npm run seed --workspace=backend",
+    "test:backend": "npm run test --workspace=backend",
+    "test:web": "npm run test --workspace=web"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  }
+}

@@ -1,0 +1,69 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: nec-elite-mysql
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-storage-engine=INNODB
+    environment:
+      MYSQL_ROOT_PASSWORD: root_dev_password
+      MYSQL_DATABASE: nec_elite_db
+      MYSQL_USER: nec_elite
+      MYSQL_PASSWORD: nec_elite_dev_password
+    ports:
+      - "3307:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "nec_elite", "-pnec_elite_dev_password"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  judge0-server:
+    image: judge0/judge0:1.13.1
+    container_name: nec-elite-judge0-server
+    volumes:
+      - ./infra/judge0/judge0.conf:/judge0.conf:ro
+    ports:
+      - "2358:2358"
+    privileged: true
+    depends_on:
+      - judge0-db
+      - judge0-redis
+    restart: unless-stopped
+
+  judge0-workers:
+    image: judge0/judge0:1.13.1
+    container_name: nec-elite-judge0-workers
+    command: ["./scripts/workers"]
+    volumes:
+      - ./infra/judge0/judge0.conf:/judge0.conf:ro
+    privileged: true
+    depends_on:
+      - judge0-db
+      - judge0-redis
+    restart: unless-stopped
+
+  judge0-db:
+    image: postgres:16-alpine
+    container_name: nec-elite-judge0-db
+    environment:
+      POSTGRES_USER: judge0
+      POSTGRES_PASSWORD: judge0_dev_password
+      POSTGRES_DB: judge0
+    volumes:
+      - judge0_postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  judge0-redis:
+    image: redis:7-alpine
+    container_name: nec-elite-judge0-redis
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "judge0_redis_pass"]
+    restart: unless-stopped
+
+volumes:
+  mysql_data:
+  judge0_postgres_data:

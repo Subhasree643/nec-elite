@@ -1,0 +1,438 @@
+import { Router } from 'express';
+import { RowDataPacket } from 'mysql2/promise';
+import { ROLES } from '@nec-elite/constants';
+import {
+  contestApprovalSchema,
+  createActivitySchema,
+  createBatchSchema,
+  createCoordinatorSchema,
+  createDepartmentSchema,
+  createStudentSchema,
+  createTimetableEntrySchema,
+  generateAiQuestionsSchema,
+  generateContestSchema,
+  globalFutureTasksToggleSchema,
+  holidayConfigSchema,
+  resetStudentPasswordSchema,
+  reviewQuestionSchema,
+  sendNotificationSchema,
+  updateBatchSchema,
+  updateCoordinatorSchema,
+  updateStudentSchema,
+  updateTimetableEntrySchema,
+} from '@nec-elite/validation';
+import { getPool, queryRows, withTransaction } from '../../db/pool';
+import { authenticate, authorizeRoles, validateBody } from '../../middleware/auth';
+import { asyncHandler, ValidationError } from '../../utils/errors';
+import {
+  assignCoordinatorsToBatch,
+  createBatch,
+  createCoordinator,
+  createDepartment,
+  listBatches,
+  listCoordinators,
+  listDepartments,
+  setGlobalFutureTasksVisibility,
+  updateBatch,
+  updateCoordinator,
+} from '../academic/academic.service';
+import { listAuditLogs } from '../audit/audit.service';
+import {
+  generateWeeklyContest,
+  listContests,
+  publishContest,
+  reviewContest,
+} from '../contests/contests.service';
+import { sendBatchNotification } from '../notifications/notifications.service';
+import {
+  generateAiQuestions,
+  listAdminQuestions,
+  reviewAiQuestion,
+} from '../questions/questions.service';
+import {
+  createStudentWithBatch,
+  listStudents,
+  resetStudentPassword,
+  softDeleteStudent,
+  updateStudent,
+} from '../students/students.service';
+import {
+  createLearningActivity,
+  createTimetableEntry,
+  getBatchTimetable,
+  listBatchHolidays,
+  listScheduleHistory,
+  updateTimetableEntryWithHistory,
+  upsertBatchHoliday,
+} from '../timetable/timetable.service';
+
+export const adminRouter = Router();
+
+adminRouter.use(authenticate, authorizeRoles(ROLES.ADMIN));
+
+adminRouter.get(
+  '/dashboard',
+  asyncHandler(async (_req, res) => {
+    const pool = getPool();
+    const [counts] = await queryRows<RowDataPacket>(
+      pool,
+      `SELECT
+         (SELECT COUNT(*) FROM students WHERE deleted_at IS NULL) AS totalStudents,
+         (SELECT COUNT(*) FROM users WHERE role = 'COORDINATOR' AND deleted_at IS NULL) AS totalCoordinators,
+         (SELECT COUNT(*) FROM batches WHERE deleted_at IS NULL) AS totalBatches,
+         (SELECT COUNT(*) FROM contests WHERE deleted_at IS NULL) AS totalContests,
+         (SELECT COUNT(*) FROM ai_questions WHERE review_status = 'PENDING' AND deleted_at IS NULL) AS pendingQuestions,
+         (SELECT COUNT(*) FROM submissions) AS totalSubmissions`,
+    );
+    res.json({ success: true, data: counts ?? {} });
+  }),
+);
+
+// Topics lookup
+adminRouter.get(
+  '/topics',
+  asyncHandler(async (_req, res) => {
+    const rows = await queryRows<RowDataPacket>(
+      getPool(),
+      'SELECT id, slug, name, description FROM topics ORDER BY id ASC',
+    );
+    res.json({ success: true, data: rows });
+  }),
+);
+
+// Departments
+adminRouter.get(
+  '/departments',
+  asyncHandler(async (req, res) => {
+    const result = await listDepartments(req.query);
+    res.json({ success: true, ...result });
+  }),
+);
+
+adminRouter.post(
+  '/departments',
+  validateBody(createDepartmentSchema),
+  asyncHandler(async (req, res) => {
+    const data = await createDepartment(req.user!, req.body, req.ip ?? null);
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+// Batches
+adminRouter.get(
+  '/batches',
+  asyncHandler(async (req, res) => {
+    const result = await listBatches(req.user!, req.query);
+    res.json({ success: true, ...result });
+  }),
+);
+
+adminRouter.post(
+  '/batches',
+  validateBody(createBatchSchema),
+  asyncHandler(async (req, res) => {
+    const data = await createBatch(req.user!, req.body, req.ip ?? null);
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+adminRouter.patch(
+  '/batches/:id',
+  validateBody(updateBatchSchema),
+  asyncHandler(async (req, res) => {
+    const data = await updateBatch(req.user!, Number(req.params.id), req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.patch(
+  '/settings/future-tasks',
+  validateBody(globalFutureTasksToggleSchema),
+  asyncHandler(async (req, res) => {
+    const { allowFutureTasks } = req.body as { allowFutureTasks: boolean };
+    const data = await setGlobalFutureTasksVisibility(
+      req.user!,
+      allowFutureTasks,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.put(
+  '/batches/:id/coordinators',
+  asyncHandler(async (req, res) => {
+    const coordinatorIds = (req.body as { coordinatorIds?: number[] }).coordinatorIds;
+    if (!Array.isArray(coordinatorIds)) {
+      throw new ValidationError('coordinatorIds array is required');
+    }
+    await assignCoordinatorsToBatch(
+      req.user!,
+      Number(req.params.id),
+      coordinatorIds,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data: { updated: true } });
+  }),
+);
+
+// Coordinators
+adminRouter.get(
+  '/coordinators',
+  asyncHandler(async (req, res) => {
+    const result = await listCoordinators(req.query);
+    res.json({ success: true, ...result });
+  }),
+);
+
+adminRouter.post(
+  '/coordinators',
+  validateBody(createCoordinatorSchema),
+  asyncHandler(async (req, res) => {
+    const data = await createCoordinator(req.user!, req.body, req.ip ?? null);
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+adminRouter.patch(
+  '/coordinators/:id',
+  validateBody(updateCoordinatorSchema),
+  asyncHandler(async (req, res) => {
+    await updateCoordinator(req.user!, Number(req.params.id), req.body, req.ip ?? null);
+    res.json({ success: true, data: { updated: true } });
+  }),
+);
+
+// Students
+adminRouter.get(
+  '/students',
+  asyncHandler(async (req, res) => {
+    const result = await listStudents(req.user!, req.query);
+    res.json({ success: true, ...result });
+  }),
+);
+
+adminRouter.post(
+  '/students',
+  validateBody(createStudentSchema),
+  asyncHandler(async (req, res) => {
+    const data = await createStudentWithBatch(req.user!, req.body, req.ip ?? null);
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+adminRouter.patch(
+  '/students/:id',
+  validateBody(updateStudentSchema),
+  asyncHandler(async (req, res) => {
+    const data = await updateStudent(req.user!, Number(req.params.id), req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.delete(
+  '/students/:id',
+  asyncHandler(async (req, res) => {
+    await softDeleteStudent(req.user!, Number(req.params.id), req.ip ?? null);
+    res.json({ success: true, data: { deleted: true } });
+  }),
+);
+
+adminRouter.post(
+  '/students/:id/reset-password',
+  validateBody(resetStudentPasswordSchema),
+  asyncHandler(async (req, res) => {
+    const { password } = req.body as { password?: string };
+    const data = await resetStudentPassword(
+      req.user!,
+      Number(req.params.id),
+      password,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+// Calendar & Timetable
+adminRouter.get(
+  '/calendar/holidays',
+  asyncHandler(async (req, res) => {
+    const batchId = Number(req.query.batchId);
+    if (!Number.isInteger(batchId) || batchId <= 0) {
+      throw new ValidationError('Valid batchId query parameter is required');
+    }
+    const data = await listBatchHolidays(req.user!, batchId);
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.put(
+  '/calendar/holidays',
+  validateBody(holidayConfigSchema),
+  asyncHandler(async (req, res) => {
+    const batchId = Number(req.query.batchId);
+    if (!Number.isInteger(batchId) || batchId <= 0) {
+      throw new ValidationError('Valid batchId query parameter is required');
+    }
+    const data = await upsertBatchHoliday(req.user!, batchId, req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.get(
+  '/timetable',
+  asyncHandler(async (req, res) => {
+    const batchId = Number(req.query.batchId);
+    if (!Number.isInteger(batchId) || batchId <= 0) {
+      throw new ValidationError('Valid batchId query parameter is required');
+    }
+    const data = await getBatchTimetable(batchId);
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.post(
+  '/timetable',
+  validateBody(createTimetableEntrySchema),
+  asyncHandler(async (req, res) => {
+    const data = await createTimetableEntry(req.user!, req.body, req.ip ?? null);
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+adminRouter.patch(
+  '/timetable/:entryId',
+  validateBody(updateTimetableEntrySchema),
+  asyncHandler(async (req, res) => {
+    const data = await updateTimetableEntryWithHistory(
+      req.user!,
+      Number(req.params.entryId),
+      req.body,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.post(
+  '/activities',
+  validateBody(createActivitySchema),
+  asyncHandler(async (req, res) => {
+    const data = await createLearningActivity(req.user!, req.body, req.ip ?? null);
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+adminRouter.get(
+  '/schedule-history',
+  asyncHandler(async (req, res) => {
+    const result = await listScheduleHistory(req.user!, req.query);
+    res.json({ success: true, ...result });
+  }),
+);
+
+// AI Questions (Generate & Review only — Admin cannot manually create questions)
+adminRouter.post(
+  '/questions/generate',
+  validateBody(generateAiQuestionsSchema),
+  asyncHandler(async (req, res) => {
+    const data = await generateAiQuestions(req.user!, req.body, req.ip ?? null);
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+adminRouter.get(
+  '/questions',
+  asyncHandler(async (req, res) => {
+    const result = await listAdminQuestions(req.query);
+    res.json({ success: true, ...result });
+  }),
+);
+
+adminRouter.patch(
+  '/questions/:id/review',
+  validateBody(reviewQuestionSchema),
+  asyncHandler(async (req, res) => {
+    const data = await reviewAiQuestion(req.user!, Number(req.params.id), req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+// Contests
+adminRouter.post(
+  '/contests/generate',
+  validateBody(generateContestSchema),
+  asyncHandler(async (req, res) => {
+    const data = await generateWeeklyContest(req.user!, req.body, req.ip ?? null);
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+adminRouter.get(
+  '/contests',
+  asyncHandler(async (req, res) => {
+    const result = await listContests(req.user!, req.query);
+    res.json({ success: true, ...result });
+  }),
+);
+
+adminRouter.patch(
+  '/contests/:id/review',
+  validateBody(contestApprovalSchema),
+  asyncHandler(async (req, res) => {
+    const data = await reviewContest(req.user!, Number(req.params.id), req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.post(
+  '/contests/:id/publish',
+  asyncHandler(async (req, res) => {
+    const version = Number((req.body as { version?: number }).version);
+    if (!Number.isInteger(version) || version <= 0) {
+      throw new ValidationError('Valid version number is required');
+    }
+    const data = await publishContest(req.user!, Number(req.params.id), version, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.post(
+  '/notifications',
+  validateBody(sendNotificationSchema),
+  asyncHandler(async (req, res) => {
+    const result = await withTransaction(async (conn) =>
+      sendBatchNotification(conn, { ...req.body, createdById: req.user!.id }),
+    );
+    res.status(201).json({ success: true, data: result });
+  }),
+);
+
+adminRouter.get(
+  '/audit-logs',
+  asyncHandler(async (req, res) => {
+    const result = await listAuditLogs(req.query);
+    res.json({ success: true, ...result });
+  }),
+);
+
+adminRouter.get(
+  '/reports',
+  asyncHandler(async (_req, res) => {
+    const pool = getPool();
+    const batchStats = await queryRows<RowDataPacket>(
+      pool,
+      `SELECT b.id AS batchId, b.name AS batchName,
+              COUNT(DISTINCT sba.student_id) AS studentCount,
+              COUNT(DISTINCT sub.id) AS totalSubmissions,
+              ROUND(AVG(sub.score), 2) AS averageScore
+       FROM batches b
+       LEFT JOIN student_batch_assignments sba ON sba.batch_id = b.id AND sba.is_current = 1
+       LEFT JOIN submissions sub ON sub.student_id = sba.student_id
+       WHERE b.deleted_at IS NULL
+       GROUP BY b.id, b.name
+       ORDER BY b.id DESC`,
+    );
+    res.json({ success: true, data: batchStats });
+  }),
+);

@@ -1,0 +1,601 @@
+import bcrypt from 'bcryptjs';
+import { RowDataPacket } from 'mysql2/promise';
+import { ROLES, USER_STATUS } from '@nec-elite/constants';
+import type { BatchDto, CoordinatorDto, DepartmentDto } from '@nec-elite/shared-types';
+import { executeStatement, getPool, queryRows, withTransaction } from '../../db/pool';
+import { ConflictError, NotFoundError, VersionConflictError } from '../../utils/errors';
+import {
+  buildPaginationMeta,
+  escapeLikePattern,
+  parsePaginationParams,
+} from '../../utils/pagination';
+import { RequestUser } from '../../middleware/auth';
+import { recordAuditLog } from '../audit/audit.service';
+
+interface DepartmentRow extends RowDataPacket {
+  id: number;
+  code: string;
+  name: string;
+  created_at: Date;
+}
+
+interface BatchRow extends RowDataPacket {
+  id: number;
+  department_id: number;
+  department_code: string;
+  department_name: string;
+  name: string;
+  academic_year: string;
+  start_date: Date | string;
+  end_date: Date | string | null;
+  status: 'PLANNED' | 'ACTIVE' | 'COMPLETED' | 'ARCHIVED';
+  current_academic_day: number;
+  allow_future_tasks: number;
+  student_count: number;
+  coordinator_count: number;
+  version: number;
+  created_at: Date;
+}
+
+interface CoordinatorRow extends RowDataPacket {
+  id: number;
+  email: string;
+  full_name: string;
+  status: 'ACTIVE' | 'INACTIVE' | 'LOCKED';
+  created_at: Date;
+}
+
+export async function listDepartments(rawQuery: unknown) {
+  const params = parsePaginationParams(
+    rawQuery,
+    { id: 'd.id', code: 'd.code', name: 'd.name', createdAt: 'd.created_at' },
+    'name',
+  );
+  const pool = getPool();
+  const conditions = ['d.deleted_at IS NULL'];
+  const values: unknown[] = [];
+
+  if (params.search) {
+    conditions.push('(d.code LIKE ? OR d.name LIKE ?)');
+    const like = escapeLikePattern(params.search);
+    values.push(like, like);
+  }
+  const where = conditions.join(' AND ');
+
+  const countRows = await queryRows<RowDataPacket & { total: number }>(
+    pool,
+    `SELECT COUNT(*) AS total FROM departments d WHERE ${where}`,
+    values,
+  );
+  const totalRecords = Number(countRows[0]?.total ?? 0);
+
+  const rows = await queryRows<DepartmentRow>(
+    pool,
+    `SELECT d.id, d.code, d.name, d.created_at
+     FROM departments d
+     WHERE ${where}
+     ORDER BY ${params.sortColumn} ${params.sortOrder}, d.id ASC
+     LIMIT ? OFFSET ?`,
+    [...values, params.limit, params.offset],
+  );
+
+  const data: DepartmentDto[] = rows.map((r) => ({
+    id: Number(r.id),
+    code: r.code,
+    name: r.name,
+    createdAt: new Date(r.created_at).toISOString(),
+  }));
+
+  return { data, pagination: buildPaginationMeta(params.page, params.limit, totalRecords) };
+}
+
+export async function createDepartment(
+  actor: RequestUser,
+  body: { code: string; name: string },
+  ipAddress: string | null,
+): Promise<DepartmentDto> {
+  return withTransaction(async (conn) => {
+    const res = await executeStatement(
+      conn,
+      'INSERT INTO departments (code, name) VALUES (?, ?)',
+      [body.code.toUpperCase(), body.name],
+    );
+    const id = Number(res.insertId);
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'DEPARTMENT_CREATED',
+      entityType: 'DEPARTMENT',
+      entityId: id,
+      details: { code: body.code.toUpperCase(), name: body.name },
+      ipAddress,
+    });
+    const rows = await queryRows<DepartmentRow>(
+      conn,
+      'SELECT id, code, name, created_at FROM departments WHERE id = ?',
+      [id],
+    );
+    const row = rows[0]!;
+    return {
+      id: Number(row.id),
+      code: row.code,
+      name: row.name,
+      createdAt: new Date(row.created_at).toISOString(),
+    };
+  });
+}
+
+export async function listBatches(user: RequestUser, rawQuery: unknown) {
+  const params = parsePaginationParams(
+    rawQuery,
+    { id: 'b.id', name: 'b.name', startDate: 'b.start_date', createdAt: 'b.created_at' },
+    'createdAt',
+  );
+  const pool = getPool();
+  const conditions = ['b.deleted_at IS NULL'];
+  const values: unknown[] = [];
+
+  if (user.role === ROLES.COORDINATOR) {
+    if (user.assignedBatchIds.length === 0) {
+      return { data: [], pagination: buildPaginationMeta(params.page, params.limit, 0) };
+    }
+    const placeholders = user.assignedBatchIds.map(() => '?').join(',');
+    conditions.push(`b.id IN (${placeholders})`);
+    values.push(...user.assignedBatchIds);
+  }
+  if (params.departmentId) {
+    conditions.push('b.department_id = ?');
+    values.push(params.departmentId);
+  }
+  if (params.status) {
+    conditions.push('b.status = ?');
+    values.push(params.status);
+  }
+  if (params.search) {
+    conditions.push('(b.name LIKE ? OR b.academic_year LIKE ? OR d.code LIKE ?)');
+    const like = escapeLikePattern(params.search);
+    values.push(like, like, like);
+  }
+  if (params.fromDate) {
+    conditions.push('b.start_date >= ?');
+    values.push(params.fromDate);
+  }
+  if (params.toDate) {
+    conditions.push('b.start_date <= ?');
+    values.push(params.toDate);
+  }
+
+  const where = conditions.join(' AND ');
+  const countRows = await queryRows<RowDataPacket & { total: number }>(
+    pool,
+    `SELECT COUNT(*) AS total
+     FROM batches b
+     INNER JOIN departments d ON d.id = b.department_id
+     WHERE ${where}`,
+    values,
+  );
+  const totalRecords = Number(countRows[0]?.total ?? 0);
+
+  const rows = await queryRows<BatchRow>(
+    pool,
+    `SELECT b.id, b.department_id, d.code AS department_code, d.name AS department_name,
+            b.name, b.academic_year, b.start_date, b.end_date, b.status,
+            b.current_academic_day, b.allow_future_tasks, b.version, b.created_at,
+            (SELECT COUNT(*) FROM student_batch_assignments sba WHERE sba.batch_id = b.id AND sba.is_current = 1) AS student_count,
+            (SELECT COUNT(*) FROM batch_coordinators bc WHERE bc.batch_id = b.id) AS coordinator_count
+     FROM batches b
+     INNER JOIN departments d ON d.id = b.department_id
+     WHERE ${where}
+     ORDER BY ${params.sortColumn} ${params.sortOrder}, b.id DESC
+     LIMIT ? OFFSET ?`,
+    [...values, params.limit, params.offset],
+  );
+
+  const data: BatchDto[] = rows.map(mapBatchRow);
+  return { data, pagination: buildPaginationMeta(params.page, params.limit, totalRecords) };
+}
+
+function mapBatchRow(r: BatchRow): BatchDto {
+  return {
+    id: Number(r.id),
+    departmentId: Number(r.department_id),
+    departmentCode: r.department_code,
+    departmentName: r.department_name,
+    name: r.name,
+    academicYear: r.academic_year,
+    startDate:
+      r.start_date instanceof Date ? r.start_date.toISOString().slice(0, 10) : String(r.start_date).slice(0, 10),
+    endDate: r.end_date
+      ? r.end_date instanceof Date
+        ? r.end_date.toISOString().slice(0, 10)
+        : String(r.end_date).slice(0, 10)
+      : null,
+    status: r.status,
+    currentAcademicDay: Number(r.current_academic_day ?? 1),
+    allowFutureTasks: Boolean(r.allow_future_tasks),
+    studentCount: Number(r.student_count ?? 0),
+    coordinatorCount: Number(r.coordinator_count ?? 0),
+    version: Number(r.version),
+    createdAt: new Date(r.created_at).toISOString(),
+  };
+}
+
+export async function createBatch(
+  actor: RequestUser,
+  body: {
+    departmentId: number;
+    name: string;
+    academicYear: string;
+    startDate: string;
+    endDate?: string | null;
+    status: string;
+  },
+  ipAddress: string | null,
+): Promise<BatchDto> {
+  return withTransaction(async (conn) => {
+    const deptRows = await queryRows<RowDataPacket>(
+      conn,
+      'SELECT id FROM departments WHERE id = ? AND deleted_at IS NULL',
+      [body.departmentId],
+    );
+    if (deptRows.length === 0) {
+      throw new NotFoundError('Department not found');
+    }
+
+    const res = await executeStatement(
+      conn,
+      `INSERT INTO batches (department_id, name, academic_year, start_date, end_date, status)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        body.departmentId,
+        body.name,
+        body.academicYear,
+        body.startDate,
+        body.endDate ?? null,
+        body.status,
+      ],
+    );
+    const id = Number(res.insertId);
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'BATCH_CREATED',
+      entityType: 'BATCH',
+      entityId: id,
+      details: body,
+      ipAddress,
+    });
+
+    const rows = await queryRows<BatchRow>(
+      conn,
+      `SELECT b.*, d.code AS department_code, d.name AS department_name,
+              0 AS student_count, 0 AS coordinator_count
+       FROM batches b
+       INNER JOIN departments d ON d.id = b.department_id
+       WHERE b.id = ?`,
+      [id],
+    );
+    return mapBatchRow(rows[0]!);
+  });
+}
+
+export async function updateBatch(
+  actor: RequestUser,
+  batchId: number,
+  body: {
+    name?: string;
+    status?: string;
+    endDate?: string | null;
+    currentAcademicDay?: number;
+    allowFutureTasks?: boolean;
+    version: number;
+  },
+  ipAddress: string | null,
+): Promise<BatchDto> {
+  return withTransaction(async (conn) => {
+    const existing = await queryRows<RowDataPacket & { version: number }>(
+      conn,
+      'SELECT id, version FROM batches WHERE id = ? AND deleted_at IS NULL FOR UPDATE',
+      [batchId],
+    );
+    if (existing.length === 0) {
+      throw new NotFoundError('Batch not found');
+    }
+
+    const updates: string[] = ['version = version + 1'];
+    const params: unknown[] = [];
+    if (body.name !== undefined) {
+      updates.push('name = ?');
+      params.push(body.name);
+    }
+    if (body.status !== undefined) {
+      updates.push('status = ?');
+      params.push(body.status);
+    }
+    if (body.endDate !== undefined) {
+      updates.push('end_date = ?');
+      params.push(body.endDate);
+    }
+    if (body.currentAcademicDay !== undefined) {
+      updates.push('current_academic_day = ?');
+      params.push(body.currentAcademicDay);
+    }
+    if (body.allowFutureTasks !== undefined) {
+      updates.push('allow_future_tasks = ?');
+      params.push(body.allowFutureTasks ? 1 : 0);
+    }
+
+    const res = await executeStatement(
+      conn,
+      `UPDATE batches SET ${updates.join(', ')} WHERE id = ? AND version = ? AND deleted_at IS NULL`,
+      [...params, batchId, body.version],
+    );
+    if (res.affectedRows === 0) {
+      throw new VersionConflictError('Batch was modified by another user');
+    }
+
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'BATCH_UPDATED',
+      entityType: 'BATCH',
+      entityId: batchId,
+      details: body,
+      ipAddress,
+    });
+
+    const rows = await queryRows<BatchRow>(
+      conn,
+      `SELECT b.*, d.code AS department_code, d.name AS department_name,
+              (SELECT COUNT(*) FROM student_batch_assignments sba WHERE sba.batch_id = b.id AND sba.is_current = 1) AS student_count,
+              (SELECT COUNT(*) FROM batch_coordinators bc WHERE bc.batch_id = b.id) AS coordinator_count
+       FROM batches b
+       INNER JOIN departments d ON d.id = b.department_id
+       WHERE b.id = ?`,
+      [batchId],
+    );
+    return mapBatchRow(rows[0]!);
+  });
+}
+
+export async function setGlobalFutureTasksVisibility(
+  actor: RequestUser,
+  allowFutureTasks: boolean,
+  ipAddress: string | null,
+) {
+  return withTransaction(async (conn) => {
+    const res = await executeStatement(
+      conn,
+      'UPDATE batches SET allow_future_tasks = ?, version = version + 1 WHERE deleted_at IS NULL',
+      [allowFutureTasks ? 1 : 0],
+    );
+
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'GLOBAL_FUTURE_TASKS_VISIBILITY_UPDATED',
+      entityType: 'BATCH_SETTINGS',
+      entityId: 'ALL',
+      details: { allowFutureTasks, updatedBatches: res.affectedRows },
+      ipAddress,
+    });
+
+    return { updatedBatches: Number(res.affectedRows), allowFutureTasks };
+  });
+}
+
+export async function assignCoordinatorsToBatch(
+  actor: RequestUser,
+  batchId: number,
+  coordinatorIds: number[],
+  ipAddress: string | null,
+): Promise<void> {
+  await withTransaction(async (conn) => {
+    const batchRows = await queryRows<RowDataPacket>(
+      conn,
+      'SELECT id FROM batches WHERE id = ? AND deleted_at IS NULL FOR UPDATE',
+      [batchId],
+    );
+    if (batchRows.length === 0) {
+      throw new NotFoundError('Batch not found');
+    }
+
+    await executeStatement(conn, 'DELETE FROM batch_coordinators WHERE batch_id = ?', [batchId]);
+    for (const coordId of coordinatorIds) {
+      const coordRows = await queryRows<RowDataPacket & { role: string }>(
+        conn,
+        'SELECT id, role FROM users WHERE id = ? AND deleted_at IS NULL',
+        [coordId],
+      );
+      if (coordRows.length === 0 || coordRows[0]!.role !== ROLES.COORDINATOR) {
+        throw new ConflictError(`User ${coordId} is not an active coordinator`);
+      }
+      await executeStatement(
+        conn,
+        'INSERT INTO batch_coordinators (batch_id, coordinator_id, assigned_by) VALUES (?, ?, ?)',
+        [batchId, coordId, actor.id],
+      );
+    }
+
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'BATCH_COORDINATORS_UPDATED',
+      entityType: 'BATCH',
+      entityId: batchId,
+      details: { coordinatorIds },
+      ipAddress,
+    });
+  });
+}
+
+export async function listCoordinators(rawQuery: unknown) {
+  const params = parsePaginationParams(
+    rawQuery,
+    { id: 'u.id', fullName: 'u.full_name', email: 'u.email', createdAt: 'u.created_at' },
+    'createdAt',
+  );
+  const pool = getPool();
+  const conditions = ["u.role = 'COORDINATOR'", 'u.deleted_at IS NULL'];
+  const values: unknown[] = [];
+
+  if (params.status) {
+    conditions.push('u.status = ?');
+    values.push(params.status);
+  }
+  if (params.search) {
+    conditions.push('(u.full_name LIKE ? OR u.email LIKE ?)');
+    const like = escapeLikePattern(params.search);
+    values.push(like, like);
+  }
+
+  const where = conditions.join(' AND ');
+  const countRows = await queryRows<RowDataPacket & { total: number }>(
+    pool,
+    `SELECT COUNT(*) AS total FROM users u WHERE ${where}`,
+    values,
+  );
+  const totalRecords = Number(countRows[0]?.total ?? 0);
+
+  const rows = await queryRows<CoordinatorRow>(
+    pool,
+    `SELECT u.id, u.email, u.full_name, u.status, u.created_at
+     FROM users u
+     WHERE ${where}
+     ORDER BY ${params.sortColumn} ${params.sortOrder}, u.id DESC
+     LIMIT ? OFFSET ?`,
+    [...values, params.limit, params.offset],
+  );
+
+  const coordIds = rows.map((r) => Number(r.id));
+  const batchMap = new Map<number, Array<{ id: number; name: string }>>();
+  if (coordIds.length > 0) {
+    const placeholders = coordIds.map(() => '?').join(',');
+    const batchRows = await queryRows<
+      RowDataPacket & { coordinator_id: number; batch_id: number; batch_name: string }
+    >(
+      pool,
+      `SELECT bc.coordinator_id, b.id AS batch_id, b.name AS batch_name
+       FROM batch_coordinators bc
+       INNER JOIN batches b ON b.id = bc.batch_id AND b.deleted_at IS NULL
+       WHERE bc.coordinator_id IN (${placeholders})`,
+      coordIds,
+    );
+    for (const br of batchRows) {
+      const list = batchMap.get(Number(br.coordinator_id)) ?? [];
+      list.push({ id: Number(br.batch_id), name: br.batch_name });
+      batchMap.set(Number(br.coordinator_id), list);
+    }
+  }
+
+  const data: CoordinatorDto[] = rows.map((r) => ({
+    id: Number(r.id),
+    email: r.email,
+    fullName: r.full_name,
+    status: r.status,
+    assignedBatches: batchMap.get(Number(r.id)) ?? [],
+    createdAt: new Date(r.created_at).toISOString(),
+  }));
+
+  return { data, pagination: buildPaginationMeta(params.page, params.limit, totalRecords) };
+}
+
+export async function createCoordinator(
+  actor: RequestUser,
+  body: { email: string; fullName: string; password: string; batchIds: number[] },
+  ipAddress: string | null,
+): Promise<CoordinatorDto> {
+  return withTransaction(async (conn) => {
+    const passwordHash = await bcrypt.hash(body.password, 12);
+    const res = await executeStatement(
+      conn,
+      'INSERT INTO users (email, password_hash, full_name, role, status) VALUES (?, ?, ?, ?, ?)',
+      [body.email.toLowerCase(), passwordHash, body.fullName, ROLES.COORDINATOR, USER_STATUS.ACTIVE],
+    );
+    const coordinatorId = Number(res.insertId);
+
+    for (const batchId of body.batchIds) {
+      await executeStatement(
+        conn,
+        'INSERT INTO batch_coordinators (batch_id, coordinator_id, assigned_by) VALUES (?, ?, ?)',
+        [batchId, coordinatorId, actor.id],
+      );
+    }
+
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'COORDINATOR_CREATED',
+      entityType: 'USER',
+      entityId: coordinatorId,
+      details: { email: body.email.toLowerCase(), batchIds: body.batchIds },
+      ipAddress,
+    });
+
+    return {
+      id: coordinatorId,
+      email: body.email.toLowerCase(),
+      fullName: body.fullName,
+      status: USER_STATUS.ACTIVE,
+      assignedBatches: [],
+      createdAt: new Date().toISOString(),
+    };
+  });
+}
+
+export async function updateCoordinator(
+  actor: RequestUser,
+  coordinatorId: number,
+  body: { fullName?: string; status?: 'ACTIVE' | 'INACTIVE' | 'LOCKED'; batchIds?: number[] },
+  ipAddress: string | null,
+): Promise<void> {
+  await withTransaction(async (conn) => {
+    const rows = await queryRows<RowDataPacket>(
+      conn,
+      "SELECT id FROM users WHERE id = ? AND role = 'COORDINATOR' AND deleted_at IS NULL FOR UPDATE",
+      [coordinatorId],
+    );
+    if (rows.length === 0) {
+      throw new NotFoundError('Coordinator not found');
+    }
+
+    const updates: string[] = [];
+    const params: unknown[] = [];
+    if (body.fullName !== undefined) {
+      updates.push('full_name = ?');
+      params.push(body.fullName);
+    }
+    if (body.status !== undefined) {
+      updates.push('status = ?');
+      params.push(body.status);
+    }
+    if (updates.length > 0) {
+      await executeStatement(conn, `UPDATE users SET ${updates.join(', ')} WHERE id = ?`, [
+        ...params,
+        coordinatorId,
+      ]);
+    }
+    if (body.batchIds !== undefined) {
+      await executeStatement(conn, 'DELETE FROM batch_coordinators WHERE coordinator_id = ?', [
+        coordinatorId,
+      ]);
+      for (const batchId of body.batchIds) {
+        await executeStatement(
+          conn,
+          'INSERT INTO batch_coordinators (batch_id, coordinator_id, assigned_by) VALUES (?, ?, ?)',
+          [batchId, coordinatorId, actor.id],
+        );
+      }
+    }
+
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'COORDINATOR_UPDATED',
+      entityType: 'USER',
+      entityId: coordinatorId,
+      details: body,
+      ipAddress,
+    });
+  });
+}

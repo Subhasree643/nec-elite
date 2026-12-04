@@ -1,0 +1,710 @@
+import type {
+  AdminQuestionDto,
+  ApiErrorResponse,
+  ApiSuccessResponse,
+  AuditLogDto,
+  AuthTokens,
+  AuthUser,
+  BadgeDto,
+  BatchDto,
+  ContestDetailForStudentDto,
+  ContestDto,
+  CoordinatorDto,
+  DepartmentDto,
+  ExcelCommitResponse,
+  ExcelPreviewResponse,
+  ExcelStageResponse,
+  HolidayConfigDto,
+  IssuedStudentCredentialDto,
+  LeaderboardEntryDto,
+  LoginResponseData,
+  MasterTimetableCommitResponse,
+  MasterTimetablePreviewResponse,
+  NotificationDto,
+  PaginatedResponse,
+  PersonalizedStudyTaskDto,
+  ScheduleChangeHistoryDto,
+  StudentCreatedResponseDto,
+  StudentDto,
+  StudentRoadmapMetaDto,
+  StudentStreakDto,
+  StudyPlanCommitResponse,
+  StudyPlanPreviewResponse,
+  SubmissionDto,
+  TimetableEntryDto,
+  TopicMetricDto,
+} from '@nec-elite/shared-types';
+import type {
+  ProgrammingLanguage,
+  QuestionDifficulty,
+  StudyTaskStatus,
+} from '@nec-elite/constants';
+
+export class ApiClientError extends Error {
+  public readonly status: number;
+  public readonly code: string;
+  public readonly details?: Array<{ field?: string; message: string }>;
+
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details?: Array<{ field?: string; message: string }>,
+  ) {
+    super(message);
+    this.name = 'ApiClientError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export interface TokenStore {
+  getAccessToken: () => Promise<string | null> | string | null;
+  getRefreshToken?: () => Promise<string | null> | string | null;
+  setTokens: (tokens: AuthTokens) => Promise<void> | void;
+  clearTokens: () => Promise<void> | void;
+}
+
+export interface ApiClientConfig {
+  baseUrl: string;
+  tokenStore: TokenStore;
+  useCookieRefresh?: boolean;
+  onUnauthorized?: () => void;
+}
+
+export interface PaginationParams {
+  page?: number;
+  limit?: number;
+  search?: string;
+  sortBy?: string;
+  sortOrder?: 'ASC' | 'DESC';
+  departmentId?: number;
+  batchId?: number;
+  status?: string;
+  fromDate?: string;
+  toDate?: string;
+  cursor?: string;
+}
+
+function toQueryString(params?: Record<string, unknown>): string {
+  if (!params) return '';
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') {
+      search.append(key, String(value));
+    }
+  }
+  const str = search.toString();
+  return str ? `?${str}` : '';
+}
+
+export class NecEliteApiClient {
+  private readonly baseUrl: string;
+  private readonly tokenStore: TokenStore;
+  private readonly useCookieRefresh: boolean;
+  private readonly onUnauthorized?: () => void;
+  private refreshPromise: Promise<string | null> | null = null;
+
+  constructor(config: ApiClientConfig) {
+    this.baseUrl = config.baseUrl.replace(/\/+$/, '');
+    this.tokenStore = config.tokenStore;
+    this.useCookieRefresh = Boolean(config.useCookieRefresh);
+    this.onUnauthorized = config.onUnauthorized;
+  }
+
+  private async refreshAccessToken(): Promise<string | null> {
+    if (this.refreshPromise) {
+      return this.refreshPromise;
+    }
+
+    this.refreshPromise = (async () => {
+      try {
+        const refreshToken = this.tokenStore.getRefreshToken
+          ? await this.tokenStore.getRefreshToken()
+          : null;
+
+        if (!this.useCookieRefresh && !refreshToken) {
+          return null;
+        }
+
+        const res = await fetch(`${this.baseUrl}/api/v1/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: this.useCookieRefresh ? 'include' : 'omit',
+          body: JSON.stringify(refreshToken ? { refreshToken } : {}),
+        });
+
+        if (!res.ok) {
+          await this.tokenStore.clearTokens();
+          this.onUnauthorized?.();
+          return null;
+        }
+
+        const json = (await res.json()) as ApiSuccessResponse<AuthTokens>;
+        await this.tokenStore.setTokens(json.data);
+        return json.data.accessToken;
+      } catch {
+        return null;
+      } finally {
+        this.refreshPromise = null;
+      }
+    })();
+
+    return this.refreshPromise;
+  }
+
+  private async request<T>(
+    path: string,
+    init: RequestInit = {},
+    retryOnAuth = true,
+  ): Promise<T> {
+    const token = await this.tokenStore.getAccessToken();
+    const headers = new Headers(init.headers);
+
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    if (!(init.body instanceof FormData) && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      ...init,
+      headers,
+      credentials: this.useCookieRefresh ? 'include' : 'omit',
+    });
+
+    if (res.status === 401 && retryOnAuth && !path.includes('/auth/login')) {
+      const nextToken = await this.refreshAccessToken();
+      if (nextToken) {
+        return this.request<T>(path, init, false);
+      }
+    }
+
+    const payload = (await res.json()) as T | ApiErrorResponse;
+    if (!res.ok) {
+      const errPayload = payload as ApiErrorResponse;
+      throw new ApiClientError(
+        res.status,
+        errPayload?.error?.code ?? 'API_ERROR',
+        errPayload?.error?.message ?? `Request failed with status ${res.status}`,
+        errPayload?.error?.details,
+      );
+    }
+
+    return payload as T;
+  }
+
+  // Auth
+  login(email: string, password: string) {
+    return this.request<ApiSuccessResponse<LoginResponseData>>('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+  }
+
+  me() {
+    return this.request<ApiSuccessResponse<AuthUser>>('/api/v1/auth/me');
+  }
+
+  async logout() {
+    const refreshToken = this.tokenStore.getRefreshToken
+      ? await this.tokenStore.getRefreshToken()
+      : null;
+    try {
+      await this.request<ApiSuccessResponse<{ loggedOut: boolean }>>('/api/v1/auth/logout', {
+        method: 'POST',
+        body: JSON.stringify(refreshToken ? { refreshToken } : {}),
+      });
+    } finally {
+      await this.tokenStore.clearTokens();
+    }
+  }
+
+  // Admin: Academic, Coordinators, Students
+  getAdminDashboard() {
+    return this.request<ApiSuccessResponse<Record<string, unknown>>>('/api/v1/admin/dashboard');
+  }
+
+  getCoordinatorDashboard() {
+    return this.request<ApiSuccessResponse<Record<string, number>>>('/api/v1/coordinator/dashboard');
+  }
+
+  getBatchReports(rolePrefix: 'admin' | 'coordinator') {
+    return this.request<
+      ApiSuccessResponse<
+        Array<{
+          batchId: number;
+          batchName: string;
+          studentCount: number;
+          totalSubmissions: number;
+          averageScore: number | null;
+        }>
+      >
+    >(`/api/v1/${rolePrefix}/reports`);
+  }
+
+  listDepartments(params?: PaginationParams) {
+    return this.request<PaginatedResponse<DepartmentDto>>(
+      `/api/v1/admin/departments${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  createDepartment(body: { code: string; name: string }) {
+    return this.request<ApiSuccessResponse<DepartmentDto>>('/api/v1/admin/departments', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  listBatches(rolePrefix: 'admin' | 'coordinator', params?: PaginationParams) {
+    return this.request<PaginatedResponse<BatchDto>>(
+      `/api/v1/${rolePrefix}/batches${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  createBatch(body: {
+    departmentId: number;
+    name: string;
+    academicYear: string;
+    startDate: string;
+    endDate?: string | null;
+    status?: string;
+  }) {
+    return this.request<ApiSuccessResponse<BatchDto>>('/api/v1/admin/batches', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  updateBatch(id: number, body: Record<string, unknown>) {
+    return this.request<ApiSuccessResponse<BatchDto>>(`/api/v1/admin/batches/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
+  setGlobalFutureTasksVisibility(allowFutureTasks: boolean) {
+    return this.request<ApiSuccessResponse<{ updatedBatches: number; allowFutureTasks: boolean }>>(
+      '/api/v1/admin/settings/future-tasks',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ allowFutureTasks }),
+      },
+    );
+  }
+
+  listCoordinators(params?: PaginationParams) {
+    return this.request<PaginatedResponse<CoordinatorDto>>(
+      `/api/v1/admin/coordinators${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  createCoordinator(body: {
+    email: string;
+    fullName: string;
+    password: string;
+    batchIds?: number[];
+  }) {
+    return this.request<ApiSuccessResponse<CoordinatorDto>>('/api/v1/admin/coordinators', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  listStudents(rolePrefix: 'admin' | 'coordinator', params?: PaginationParams) {
+    return this.request<PaginatedResponse<StudentDto>>(
+      `/api/v1/${rolePrefix}/students${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  createStudent(rolePrefix: 'admin' | 'coordinator', body: Record<string, unknown>) {
+    return this.request<ApiSuccessResponse<StudentCreatedResponseDto>>(
+      `/api/v1/${rolePrefix}/students`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  resetStudentPassword(studentId: number, password?: string) {
+    return this.request<ApiSuccessResponse<IssuedStudentCredentialDto>>(
+      `/api/v1/admin/students/${studentId}/reset-password`,
+      {
+        method: 'POST',
+        body: JSON.stringify(password ? { password } : {}),
+      },
+    );
+  }
+
+  updateStudent(rolePrefix: 'admin' | 'coordinator', id: number, body: Record<string, unknown>) {
+    return this.request<ApiSuccessResponse<StudentDto>>(`/api/v1/${rolePrefix}/students/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
+  deactivateStudent(id: number) {
+    return this.request<ApiSuccessResponse<{ deleted: boolean }>>(`/api/v1/admin/students/${id}`, {
+      method: 'DELETE',
+    });
+  }
+
+  getStudentProfile() {
+    return this.request<ApiSuccessResponse<Record<string, unknown>>>('/api/v1/student/profile');
+  }
+
+  updateStudentProfile(body: { fullName?: string; phone?: string | null }) {
+    return this.request<ApiSuccessResponse<{ updated: boolean }>>('/api/v1/student/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
+  // Excel Imports
+  stageStudentExcel(formData: FormData) {
+    return this.request<ApiSuccessResponse<ExcelStageResponse>>('/api/v1/imports/students/stage', {
+      method: 'POST',
+      body: formData,
+    });
+  }
+
+  previewStudentExcel(
+    importBatchId: number,
+    body: {
+      sheetName: string;
+      departmentId: number;
+      batchId: number;
+      columnMapping: {
+        rollNumber: string;
+        email: string;
+        fullName: string;
+        phone?: string;
+        password?: string;
+      };
+    },
+    params?: PaginationParams,
+  ) {
+    return this.request<ApiSuccessResponse<ExcelPreviewResponse>>(
+      `/api/v1/imports/students/${importBatchId}/preview${toQueryString(params as Record<string, unknown>)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  commitStudentExcel(importBatchId: number) {
+    return this.request<ApiSuccessResponse<ExcelCommitResponse>>(
+      `/api/v1/imports/students/${importBatchId}/commit`,
+      { method: 'POST' },
+    );
+  }
+
+  // Personalized Study Plan Excel Allocation
+  stageStudyPlanExcel(formData: FormData) {
+    return this.request<ApiSuccessResponse<ExcelStageResponse>>('/api/v1/imports/study-plan/stage', {
+      method: 'POST',
+      body: formData,
+    });
+  }
+
+  previewStudyPlanExcel(
+    importBatchId: number,
+    body: {
+      sheetName: string;
+      columnMapping: {
+        rollNumber?: string;
+        email?: string;
+        batchName?: string;
+        departmentCode?: string;
+        academicDay: string;
+        scheduledDate?: string;
+        subjectName: string;
+        topicName: string;
+        taskTitle?: string;
+        taskDescription?: string;
+        durationMinutes?: string;
+      };
+    },
+    params?: PaginationParams,
+  ) {
+    return this.request<ApiSuccessResponse<StudyPlanPreviewResponse>>(
+      `/api/v1/imports/study-plan/${importBatchId}/preview${toQueryString(params as Record<string, unknown>)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  commitStudyPlanExcel(importBatchId: number) {
+    return this.request<ApiSuccessResponse<StudyPlanCommitResponse>>(
+      `/api/v1/imports/study-plan/${importBatchId}/commit`,
+      { method: 'POST' },
+    );
+  }
+
+  // Department-Wise Master Timetable Workbook (reference-timetable.xlsx)
+  analyzeMasterTimetable(formData: FormData) {
+    return this.request<ApiSuccessResponse<MasterTimetablePreviewResponse>>(
+      '/api/v1/imports/master-timetable/analyze',
+      {
+        method: 'POST',
+        body: formData,
+      },
+    );
+  }
+
+  commitMasterTimetable(importId: number) {
+    return this.request<ApiSuccessResponse<MasterTimetableCommitResponse>>(
+      `/api/v1/imports/master-timetable/${importId}/commit`,
+      { method: 'POST' },
+    );
+  }
+
+  // Timetable & Calendar
+  listHolidays(rolePrefix: 'admin' | 'coordinator', batchId: number) {
+    return this.request<ApiSuccessResponse<HolidayConfigDto[]>>(
+      `/api/v1/${rolePrefix}/calendar/holidays?batchId=${batchId}`,
+    );
+  }
+
+  upsertHoliday(rolePrefix: 'admin' | 'coordinator', batchId: number, body: Record<string, unknown>) {
+    return this.request<ApiSuccessResponse<HolidayConfigDto>>(
+      `/api/v1/${rolePrefix}/calendar/holidays?batchId=${batchId}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  listTimetable(rolePrefix: 'admin' | 'coordinator', batchId: number) {
+    return this.request<ApiSuccessResponse<TimetableEntryDto[]>>(
+      `/api/v1/${rolePrefix}/timetable?batchId=${batchId}`,
+    );
+  }
+
+  createTimetableEntry(rolePrefix: 'admin' | 'coordinator', body: Record<string, unknown>) {
+    return this.request<ApiSuccessResponse<TimetableEntryDto>>(`/api/v1/${rolePrefix}/timetable`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  updateTimetableEntry(
+    rolePrefix: 'admin' | 'coordinator',
+    entryId: number,
+    body: Record<string, unknown>,
+  ) {
+    return this.request<ApiSuccessResponse<TimetableEntryDto>>(
+      `/api/v1/${rolePrefix}/timetable/${entryId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  createActivity(rolePrefix: 'admin' | 'coordinator', body: Record<string, unknown>) {
+    return this.request<ApiSuccessResponse<Record<string, unknown>>>(
+      `/api/v1/${rolePrefix}/activities`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  listScheduleHistory(rolePrefix: 'admin' | 'coordinator', params?: PaginationParams) {
+    return this.request<PaginatedResponse<ScheduleChangeHistoryDto>>(
+      `/api/v1/${rolePrefix}/schedule-history${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  // AI Questions & Contests (Admin)
+  generateAiQuestions(body: { topicId: number; difficulty: QuestionDifficulty; count: number }) {
+    return this.request<ApiSuccessResponse<AdminQuestionDto[]>>(
+      '/api/v1/admin/questions/generate',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  listAdminQuestions(params?: PaginationParams) {
+    return this.request<PaginatedResponse<AdminQuestionDto>>(
+      `/api/v1/admin/questions${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  reviewQuestion(id: number, decision: 'APPROVED' | 'REJECTED', reviewNotes?: string) {
+    return this.request<ApiSuccessResponse<AdminQuestionDto>>(
+      `/api/v1/admin/questions/${id}/review`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ decision, reviewNotes }),
+      },
+    );
+  }
+
+  generateContest(body: {
+    batchId: number;
+    title: string;
+    description: string;
+    startTime: string;
+    endTime: string;
+  }) {
+    return this.request<ApiSuccessResponse<ContestDto>>('/api/v1/admin/contests/generate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  listAdminContests(params?: PaginationParams) {
+    return this.request<PaginatedResponse<ContestDto>>(
+      `/api/v1/admin/contests${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  approveContest(id: number, decision: 'APPROVED' | 'REJECTED', version: number, reason?: string) {
+    return this.request<ApiSuccessResponse<ContestDto>>(
+      `/api/v1/admin/contests/${id}/review`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ decision, version, reason }),
+      },
+    );
+  }
+
+  publishContest(id: number, version: number) {
+    return this.request<ApiSuccessResponse<ContestDto>>(
+      `/api/v1/admin/contests/${id}/publish`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ version }),
+      },
+    );
+  }
+
+  listAuditLogs(params?: PaginationParams) {
+    return this.request<PaginatedResponse<AuditLogDto>>(
+      `/api/v1/admin/audit-logs${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  // Student Experience
+  getStudentDashboard() {
+    return this.request<ApiSuccessResponse<Record<string, unknown>>>('/api/v1/student/dashboard');
+  }
+
+  getStudentRoadmap() {
+    return this.request<ApiSuccessResponse<TimetableEntryDto[]>>('/api/v1/student/roadmap');
+  }
+
+  listStudentStudyPlan(params?: PaginationParams) {
+    return this.request<
+      PaginatedResponse<PersonalizedStudyTaskDto> & { meta?: StudentRoadmapMetaDto }
+    >(
+      `/api/v1/student/study-plan${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  updateStudyTaskStatus(taskId: number, status: StudyTaskStatus, version: number) {
+    return this.request<
+      ApiSuccessResponse<{ task: PersonalizedStudyTaskDto; streak?: StudentStreakDto }>
+    >(`/api/v1/student/study-plan/${taskId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, version }),
+    });
+  }
+
+  completeActivity(activityId: number) {
+    return this.request<ApiSuccessResponse<{ completed: boolean; streak: StudentStreakDto }>>(
+      `/api/v1/student/activities/${activityId}/complete`,
+      { method: 'POST' },
+    );
+  }
+
+  listStudentContests(params?: PaginationParams) {
+    return this.request<PaginatedResponse<ContestDto>>(
+      `/api/v1/student/contests${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  getStudentContestDetail(contestId: number) {
+    return this.request<ApiSuccessResponse<ContestDetailForStudentDto>>(
+      `/api/v1/student/contests/${contestId}`,
+    );
+  }
+
+  submitCode(body: {
+    contestId: number;
+    questionId: number;
+    language: ProgrammingLanguage;
+    sourceCode: string;
+  }) {
+    return this.request<ApiSuccessResponse<SubmissionDto>>('/api/v1/student/submissions', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  listStudentSubmissions(params?: PaginationParams) {
+    return this.request<PaginatedResponse<SubmissionDto>>(
+      `/api/v1/student/submissions${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  getLeaderboard(contestId: number, params?: PaginationParams) {
+    return this.request<PaginatedResponse<LeaderboardEntryDto>>(
+      `/api/v1/student/contests/${contestId}/leaderboard${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  getStudentAnalytics() {
+    return this.request<
+      ApiSuccessResponse<{
+        topics: TopicMetricDto[];
+        weakTopics: TopicMetricDto[];
+        badges: BadgeDto[];
+        streak: StudentStreakDto;
+      }>
+    >('/api/v1/student/analytics/topics');
+  }
+
+  getAiPracticeRecommendations() {
+    return this.request<ApiSuccessResponse<Record<string, unknown>>>('/api/v1/student/practice/ai');
+  }
+
+  // Notifications
+  listNotifications(params?: PaginationParams) {
+    return this.request<PaginatedResponse<NotificationDto>>(
+      `/api/v1/notifications${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  markNotificationRead(id: number) {
+    return this.request<ApiSuccessResponse<{ id: number; isRead: boolean }>>(
+      `/api/v1/notifications/${id}/read`,
+      { method: 'PATCH' },
+    );
+  }
+
+  sendBatchNotification(
+    rolePrefix: 'admin' | 'coordinator',
+    body: { batchId: number; title: string; message: string; category?: string },
+  ) {
+    return this.request<ApiSuccessResponse<{ recipientCount: number }>>(
+      `/api/v1/${rolePrefix}/notifications`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+}

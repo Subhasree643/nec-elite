@@ -1,0 +1,238 @@
+import { z } from 'zod';
+import {
+  ACTIVITY_TYPES,
+  BATCH_STATUS,
+  PAGINATION,
+  PROGRAMMING_LANGUAGES,
+  QUESTION_DIFFICULTY,
+  STUDY_TASK_STATUS,
+  USER_STATUS,
+} from '@nec-elite/constants';
+
+export const loginSchema = z.object({
+  email: z.string().trim().email('Valid email is required').max(190),
+  password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+});
+
+export const paginationQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(PAGINATION.DEFAULT_PAGE),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(PAGINATION.MAX_LIMIT)
+    .default(PAGINATION.DEFAULT_LIMIT),
+  search: z.string().trim().max(120).optional(),
+  sortBy: z.string().trim().max(50).optional(),
+  sortOrder: z.enum(['ASC', 'DESC']).optional().default('DESC'),
+  departmentId: z.coerce.number().int().positive().optional(),
+  batchId: z.coerce.number().int().positive().optional(),
+  status: z.string().trim().max(32).optional(),
+  fromDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  toDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  cursor: z.string().trim().max(100).optional(),
+});
+
+export const createCoordinatorSchema = z.object({
+  email: z.string().trim().email().max(190),
+  fullName: z.string().trim().min(2).max(120),
+  password: z.string().min(8).max(128),
+  batchIds: z.array(z.number().int().positive()).optional().default([]),
+});
+
+export const updateCoordinatorSchema = z.object({
+  fullName: z.string().trim().min(2).max(120).optional(),
+  status: z.enum([USER_STATUS.ACTIVE, USER_STATUS.INACTIVE, USER_STATUS.LOCKED]).optional(),
+  batchIds: z.array(z.number().int().positive()).optional(),
+});
+
+export const createDepartmentSchema = z.object({
+  code: z.string().trim().min(2).max(16).toUpperCase(),
+  name: z.string().trim().min(2).max(120),
+});
+
+export const createBatchSchema = z.object({
+  departmentId: z.number().int().positive(),
+  name: z.string().trim().min(2).max(80),
+  academicYear: z.string().trim().min(4).max(20),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  status: z
+    .enum([
+      BATCH_STATUS.PLANNED,
+      BATCH_STATUS.ACTIVE,
+      BATCH_STATUS.COMPLETED,
+      BATCH_STATUS.ARCHIVED,
+    ])
+    .optional()
+    .default(BATCH_STATUS.ACTIVE),
+});
+
+export const updateBatchSchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  status: z
+    .enum([
+      BATCH_STATUS.PLANNED,
+      BATCH_STATUS.ACTIVE,
+      BATCH_STATUS.COMPLETED,
+      BATCH_STATUS.ARCHIVED,
+    ])
+    .optional(),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  currentAcademicDay: z.number().int().min(1).max(365).optional(),
+  allowFutureTasks: z.boolean().optional(),
+  version: z.number().int().positive(),
+});
+
+export const globalFutureTasksToggleSchema = z.object({
+  allowFutureTasks: z.boolean(),
+});
+
+/** Preserves leading zeros by keeping rollNumber strictly as trimmed string */
+export const createStudentSchema = z.object({
+  rollNumber: z
+    .string()
+    .trim()
+    .min(2, 'Roll number is required')
+    .max(32)
+    .regex(/^[A-Za-z0-9_-]+$/, 'Invalid roll number format'),
+  email: z.string().trim().email().max(190),
+  fullName: z.string().trim().min(2).max(120),
+  password: z.string().min(8).max(128).optional(),
+  phone: z.string().trim().max(20).nullable().optional(),
+  departmentId: z.number().int().positive(),
+  batchId: z.number().int().positive(),
+});
+
+export const updateStudentSchema = z.object({
+  fullName: z.string().trim().min(2).max(120).optional(),
+  phone: z.string().trim().max(20).nullable().optional(),
+  batchId: z.number().int().positive().optional(),
+  status: z.enum([USER_STATUS.ACTIVE, USER_STATUS.INACTIVE, USER_STATUS.LOCKED]).optional(),
+  version: z.number().int().positive(),
+});
+
+export const studentSelfProfileUpdateSchema = z.object({
+  fullName: z.string().trim().min(2).max(120).optional(),
+  phone: z.string().trim().max(20).nullable().optional(),
+});
+
+export const excelMappingSchema = z.object({
+  sheetName: z.string().trim().min(1).max(120),
+  departmentId: z.number().int().positive(),
+  batchId: z.number().int().positive(),
+  columnMapping: z.object({
+    rollNumber: z.string().trim().min(1),
+    email: z.string().trim().min(1),
+    fullName: z.string().trim().min(1),
+    phone: z.string().trim().optional(),
+    password: z.string().trim().optional(),
+  }),
+});
+
+export const resetStudentPasswordSchema = z.object({
+  password: z.string().min(6).max(128).optional(),
+});
+
+export const studyPlanMappingSchema = z.object({
+  sheetName: z.string().trim().min(1).max(120),
+  columnMapping: z.object({
+    rollNumber: z.string().trim().optional(),
+    email: z.string().trim().optional(),
+    batchName: z.string().trim().optional(),
+    departmentCode: z.string().trim().optional(),
+    academicDay: z.string().trim().min(1),
+    scheduledDate: z.string().trim().optional(),
+    subjectName: z.string().trim().min(1),
+    topicName: z.string().trim().min(1),
+    taskTitle: z.string().trim().optional(),
+    taskDescription: z.string().trim().optional(),
+    durationMinutes: z.string().trim().optional(),
+  }),
+});
+
+export const updateStudyTaskStatusSchema = z.object({
+  status: z.enum([STUDY_TASK_STATUS.PENDING, STUDY_TASK_STATUS.COMPLETED]),
+  version: z.number().int().positive(),
+});
+
+export const holidayConfigSchema = z.object({
+  calendarDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  isHoliday: z.boolean(),
+  label: z.string().trim().min(2).max(120),
+});
+
+export const createTimetableEntrySchema = z.object({
+  batchId: z.number().int().positive(),
+  academicDayNumber: z.number().int().positive(),
+  scheduledDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  title: z.string().trim().min(2).max(160),
+  notes: z.string().trim().max(1000).nullable().optional(),
+  isLocked: z.boolean().optional().default(true),
+});
+
+export const updateTimetableEntrySchema = z.object({
+  scheduledDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  title: z.string().trim().min(2).max(160).optional(),
+  notes: z.string().trim().max(1000).nullable().optional(),
+  isLocked: z.boolean().optional(),
+  reason: z.string().trim().min(5, 'Mandatory reason (min 5 chars) is required').max(500),
+  version: z.number().int().positive(),
+});
+
+export const createActivitySchema = z.object({
+  timetableEntryId: z.number().int().positive(),
+  title: z.string().trim().min(2).max(160),
+  description: z.string().trim().min(2).max(2000),
+  activityType: z.enum([
+    ACTIVITY_TYPES.CONCEPT,
+    ACTIVITY_TYPES.CODING_PRACTICE,
+    ACTIVITY_TYPES.ASSESSMENT,
+    ACTIVITY_TYPES.WORKSHOP,
+  ]),
+  topicId: z.number().int().positive().nullable().optional(),
+  durationMinutes: z.number().int().min(5).max(480),
+});
+
+export const generateAiQuestionsSchema = z.object({
+  topicId: z.number().int().positive(),
+  difficulty: z.enum([QUESTION_DIFFICULTY.MEDIUM, QUESTION_DIFFICULTY.HARD]),
+  count: z.number().int().min(1).max(6).default(2),
+});
+
+export const reviewQuestionSchema = z.object({
+  decision: z.enum(['APPROVED', 'REJECTED']),
+  reviewNotes: z.string().trim().max(500).optional(),
+});
+
+export const generateContestSchema = z.object({
+  batchId: z.number().int().positive(),
+  title: z.string().trim().min(3).max(160),
+  description: z.string().trim().min(5).max(2000),
+  startTime: z.string().datetime(),
+  endTime: z.string().datetime(),
+});
+
+export const contestApprovalSchema = z.object({
+  decision: z.enum(['APPROVED', 'REJECTED']),
+  reason: z.string().trim().max(500).optional(),
+  version: z.number().int().positive(),
+});
+
+export const submitCodeSchema = z.object({
+  contestId: z.number().int().positive(),
+  questionId: z.number().int().positive(),
+  language: z.enum([
+    PROGRAMMING_LANGUAGES.JAVA,
+    PROGRAMMING_LANGUAGES.PYTHON,
+    PROGRAMMING_LANGUAGES.CPP,
+  ]),
+  sourceCode: z.string().min(1, 'Source code cannot be empty').max(65536),
+});
+
+export const sendNotificationSchema = z.object({
+  batchId: z.number().int().positive(),
+  title: z.string().trim().min(2).max(160),
+  message: z.string().trim().min(2).max(2000),
+  category: z.string().trim().min(2).max(40).default('ANNOUNCEMENT'),
+});

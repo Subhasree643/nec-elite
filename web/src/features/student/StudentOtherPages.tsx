@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Card, PaginationControls, StateView, StatusBadge } from '../../components/ui/CommonUi';
+import { useAuth } from '../../app/AuthContext';
 import { apiClient } from '../../services/api';
 
 export function StudentSubmissionsPage() {
@@ -189,9 +190,13 @@ export function NotificationsPage() {
 
 export function StudentProfilePage() {
   const qc = useQueryClient();
+  const { markPasswordChanged } = useAuth();
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [pwdForm, setPwdForm] = useState({ current: '', next: '', confirm: '' });
+  const [pwdMsg, setPwdMsg] = useState<string | null>(null);
+  const [pwdErr, setPwdErr] = useState<string | null>(null);
 
   const profileQuery = useQuery({
     queryKey: ['student-profile'],
@@ -210,62 +215,133 @@ export function StudentProfilePage() {
     },
   });
 
+  const changePwdMutation = useMutation({
+    mutationFn: () => apiClient.changePassword(pwdForm.current, pwdForm.next),
+    onSuccess: () => {
+      setPwdErr(null);
+      setPwdMsg('Password changed successfully.');
+      setPwdForm({ current: '', next: '', confirm: '' });
+      markPasswordChanged();
+    },
+    onError: (err) => {
+      setPwdMsg(null);
+      setPwdErr(err instanceof Error ? err.message : 'Password change failed');
+    },
+  });
+
   const profile = (profileQuery.data?.data ?? {}) as Record<string, string>;
 
   return (
-    <Card title="My Academic Profile">
-      <StateView loading={profileQuery.isLoading} error={profileQuery.error}>
-        <div className="grid-kpi">
-          <div>
-            <div className="kpi-label">Roll Number</div>
+    <div className="form-grid">
+      <Card title="My Academic Profile">
+        <StateView loading={profileQuery.isLoading} error={profileQuery.error}>
+          <div className="grid-kpi">
             <div>
-              <code>{profile.roll_number}</code>
+              <div className="kpi-label">Roll Number</div>
+              <div>
+                <code>{profile.roll_number}</code>
+              </div>
+            </div>
+            <div>
+              <div className="kpi-label">Department</div>
+              <div>{profile.department_code}</div>
+            </div>
+            <div>
+              <div className="kpi-label">Batch</div>
+              <div>{profile.batch_name ?? 'Unassigned'}</div>
+            </div>
+            <div>
+              <div className="kpi-label">Email</div>
+              <div>{profile.email}</div>
             </div>
           </div>
-          <div>
-            <div className="kpi-label">Department</div>
-            <div>{profile.department_code}</div>
-          </div>
-          <div>
-            <div className="kpi-label">Batch</div>
-            <div>{profile.batch_name ?? 'Unassigned'}</div>
-          </div>
-          <div>
-            <div className="kpi-label">Email</div>
-            <div>{profile.email}</div>
-          </div>
-        </div>
 
+          <form
+            className="form-grid"
+            style={{ maxWidth: 420 }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              updateMutation.mutate();
+            }}
+          >
+            <div className="form-field">
+              <label>Update Display Name</label>
+              <input
+                placeholder={profile.full_name ?? 'Full Name'}
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+              />
+            </div>
+            <div className="form-field">
+              <label>Phone</label>
+              <input
+                placeholder={profile.phone ?? 'Phone number'}
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+              />
+            </div>
+            <button type="submit" className="btn-primary" disabled={updateMutation.isPending}>
+              Save Profile
+            </button>
+            {savedMsg && <span style={{ color: 'var(--success)', fontSize: 13 }}>{savedMsg}</span>}
+          </form>
+        </StateView>
+      </Card>
+
+      <Card title="Change Account Password">
         <form
           className="form-grid"
           style={{ maxWidth: 420 }}
           onSubmit={(e) => {
             e.preventDefault();
-            updateMutation.mutate();
+            setPwdErr(null);
+            setPwdMsg(null);
+            if (pwdForm.next.length < 6) {
+              setPwdErr('New password must be at least 6 characters');
+              return;
+            }
+            if (pwdForm.next !== pwdForm.confirm) {
+              setPwdErr('New passwords do not match');
+              return;
+            }
+            changePwdMutation.mutate();
           }}
         >
           <div className="form-field">
-            <label>Update Display Name</label>
+            <label>Current Password</label>
             <input
-              placeholder={profile.full_name ?? 'Full Name'}
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
+              type="password"
+              placeholder="Default on first login: nec@123"
+              value={pwdForm.current}
+              onChange={(e) => setPwdForm({ ...pwdForm, current: e.target.value })}
+              required
             />
           </div>
           <div className="form-field">
-            <label>Phone</label>
+            <label>New Password</label>
             <input
-              placeholder={profile.phone ?? 'Phone number'}
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
+              type="password"
+              value={pwdForm.next}
+              onChange={(e) => setPwdForm({ ...pwdForm, next: e.target.value })}
+              required
             />
           </div>
-          <button type="submit" className="btn-primary" disabled={updateMutation.isPending}>
-            Save Profile
+          <div className="form-field">
+            <label>Confirm New Password</label>
+            <input
+              type="password"
+              value={pwdForm.confirm}
+              onChange={(e) => setPwdForm({ ...pwdForm, confirm: e.target.value })}
+              required
+            />
+          </div>
+          <button type="submit" className="btn-primary" disabled={changePwdMutation.isPending}>
+            {changePwdMutation.isPending ? 'Updating...' : 'Update Password'}
           </button>
-          {savedMsg && <span style={{ color: 'var(--success)', fontSize: 13 }}>{savedMsg}</span>}
+          {pwdErr && <span className="error-text">{pwdErr}</span>}
+          {pwdMsg && <span style={{ color: 'var(--success)', fontSize: 13 }}>{pwdMsg}</span>}
         </form>
-      </StateView>
-    </Card>
+      </Card>
+    </div>
   );
 }

@@ -12,6 +12,7 @@ export interface RequestUser {
   email: string;
   fullName: string;
   role: UserRole;
+  mustChangePassword: boolean;
   studentId: number | null;
   rollNumber: string | null;
   batchId: number | null;
@@ -37,6 +38,7 @@ interface UserAuthRow extends RowDataPacket {
   full_name: string;
   role: UserRole;
   status: string;
+  must_change_password: number;
   student_id: number | null;
   roll_number: string | null;
   batch_id: number | null;
@@ -63,7 +65,7 @@ export async function authenticate(
     const pool = getPool();
     const rows = await queryRows<UserAuthRow>(
       pool,
-      `SELECT u.id, u.email, u.full_name, u.role, u.status,
+      `SELECT u.id, u.email, u.full_name, u.role, u.status, u.must_change_password,
               s.id AS student_id, s.roll_number, sba.batch_id
        FROM users u
        LEFT JOIN students s ON s.user_id = u.id AND s.deleted_at IS NULL
@@ -105,6 +107,7 @@ export async function authenticate(
       email: userRow.email,
       fullName: userRow.full_name,
       role: userRow.role,
+      mustChangePassword: Boolean(userRow.must_change_password),
       studentId: userRow.student_id ? Number(userRow.student_id) : null,
       rollNumber: userRow.roll_number ?? null,
       batchId: userRow.batch_id ? Number(userRow.batch_id) : null,

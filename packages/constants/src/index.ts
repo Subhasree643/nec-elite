@@ -173,6 +173,8 @@ export const PAGINATION = {
   MAX_LIMIT: 100,
 } as const;
 
+export const DEFAULT_STUDENT_PASSWORD = 'nec@123';
+
 export const ERROR_CODES = {
   VALIDATION_ERROR: 'VALIDATION_ERROR',
   UNAUTHORIZED: 'UNAUTHORIZED',

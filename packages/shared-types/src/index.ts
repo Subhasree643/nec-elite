@@ -53,10 +53,18 @@ export interface AuthUser {
   fullName: string;
   role: UserRole;
   status: UserStatus;
+  mustChangePassword?: boolean;
   studentId?: number | null;
   rollNumber?: string | null;
   batchId?: number | null;
   assignedBatchIds?: number[];
+}
+
+export interface ForgotPasswordResponseDto {
+  sent: boolean;
+  message: string;
+  deliveryMode?: 'EMAIL' | 'DEV_PREVIEW';
+  devCode?: string;
 }
 
 export interface AuthTokens {
@@ -79,9 +87,10 @@ export interface DepartmentDto {
 
 export interface BatchDto {
   id: number;
-  departmentId: number;
+  departmentId: number | null;
   departmentCode: string;
   departmentName: string;
+  departments?: Array<{ id: number; code: string; name: string }>;
   name: string;
   academicYear: string;
   startDate: string;
@@ -183,6 +192,8 @@ export interface ExcelPreviewRowDto {
   rollNumber: string;
   email: string;
   fullName: string;
+  departmentCode?: string | null;
+  displayUsername?: string;
   phone: string | null;
   rowStatus: ExcelRowStatus;
   errors: string[];
@@ -313,6 +324,8 @@ export interface MasterTimetableCoursePreviewDto {
 
 export interface MasterTimetablePreviewResponse {
   importId: number;
+  batchId?: number | null;
+  batchName?: string | null;
   fileName: string;
   workbookTitle: string | null;
   status: ExcelImportStatus;
@@ -328,6 +341,8 @@ export interface MasterTimetablePreviewResponse {
 
 export interface MasterTimetableCommitResponse {
   importId: number;
+  batchId?: number | null;
+  batchName?: string | null;
   status: ExcelImportStatus;
   coursesUpserted: number;
   dayEntriesUpserted: number;

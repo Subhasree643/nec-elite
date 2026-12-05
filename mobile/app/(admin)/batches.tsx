@@ -16,6 +16,14 @@ export default function AdminBatchesScreen() {
   const [page, setPage] = useState(1);
   const [deptCode, setDeptCode] = useState('');
   const [deptName, setDeptName] = useState('');
+  const [batchName, setBatchName] = useState('');
+  const [academicYear, setAcademicYear] = useState('2026-2027');
+  const [selectedDeptIds, setSelectedDeptIds] = useState<number[]>([]);
+
+  const deptsQuery = useQuery({
+    queryKey: ['mobile-admin-departments'],
+    queryFn: () => mobileApiClient.listDepartments({ page: 1, limit: 100 }),
+  });
 
   const batchesQuery = useQuery({
     queryKey: ['mobile-admin-batches', page],
@@ -27,9 +35,31 @@ export default function AdminBatchesScreen() {
     onSuccess: () => {
       setDeptCode('');
       setDeptName('');
+      void qc.invalidateQueries({ queryKey: ['mobile-admin-departments'] });
       void qc.invalidateQueries({ queryKey: ['mobile-admin-batches'] });
     },
   });
+
+  const createBatch = useMutation({
+    mutationFn: () =>
+      mobileApiClient.createBatch({
+        departmentIds: selectedDeptIds,
+        name: batchName,
+        academicYear,
+        startDate: new Date().toISOString().slice(0, 10),
+      }),
+    onSuccess: () => {
+      setBatchName('');
+      setSelectedDeptIds([]);
+      void qc.invalidateQueries({ queryKey: ['mobile-admin-batches'] });
+    },
+  });
+
+  const toggleDept = (id: number) => {
+    setSelectedDeptIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
 
   const updateBatch = useMutation({
     mutationFn: (vars: {
@@ -85,6 +115,39 @@ export default function AdminBatchesScreen() {
           onChangeText={setDeptName}
         />
         <PrimaryButton label="Create Department" onPress={() => createDept.mutate()} />
+      </MobileCard>
+
+      <MobileCard title="Create Batch (Multi-Department)">
+        <TextInput
+          style={styles.input}
+          placeholder="Batch Name (e.g. 2026, 2027)"
+          value={batchName}
+          onChangeText={setBatchName}
+        />
+        <TextInput
+          style={styles.input}
+          placeholder="Academic Year (e.g. 2026-2027)"
+          value={academicYear}
+          onChangeText={setAcademicYear}
+        />
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+          {deptsQuery.data?.data.map((d) => {
+            const active = selectedDeptIds.includes(d.id);
+            return (
+              <PrimaryButton
+                key={d.id}
+                label={active ? `✓ ${d.code}` : d.code}
+                variant={active ? 'primary' : 'secondary'}
+                onPress={() => toggleDept(d.id)}
+              />
+            );
+          })}
+        </View>
+        <PrimaryButton
+          label={createBatch.isPending ? 'Creating...' : 'Create Batch'}
+          disabled={!batchName.trim() || selectedDeptIds.length === 0 || createBatch.isPending}
+          onPress={() => createBatch.mutate()}
+        />
       </MobileCard>
 
       <MobileStateView

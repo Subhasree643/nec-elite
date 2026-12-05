@@ -3,11 +3,18 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { RowDataPacket } from 'mysql2/promise';
 import { USER_STATUS, UserRole } from '@nec-elite/constants';
-import type { AuthTokens, AuthUser, LoginResponseData } from '@nec-elite/shared-types';
+import type {
+  AuthTokens,
+  AuthUser,
+  ForgotPasswordResponseDto,
+  LoginResponseData,
+} from '@nec-elite/shared-types';
 import { env } from '../../config/env';
 import { executeStatement, getPool, queryRows, withTransaction } from '../../db/pool';
-import { UnauthorizedError } from '../../utils/errors';
+import { RequestUser } from '../../middleware/auth';
+import { UnauthorizedError, ValidationError } from '../../utils/errors';
 import { recordAuditLog } from '../audit/audit.service';
+import { sendPasswordResetCodeEmail } from './mailer.service';
 
 interface LoginUserRow extends RowDataPacket {
   id: number;
@@ -16,6 +23,7 @@ interface LoginUserRow extends RowDataPacket {
   full_name: string;
   role: UserRole;
   status: 'ACTIVE' | 'INACTIVE' | 'LOCKED';
+  must_change_password: number;
   student_id: number | null;
   roll_number: string | null;
   batch_id: number | null;
@@ -49,7 +57,7 @@ export async function loginUser(
   const pool = getPool();
   const rows = await queryRows<LoginUserRow>(
     pool,
-    `SELECT u.id, u.email, u.password_hash, u.full_name, u.role, u.status,
+    `SELECT u.id, u.email, u.password_hash, u.full_name, u.role, u.status, u.must_change_password,
             s.id AS student_id, s.roll_number, sba.batch_id
      FROM users u
      LEFT JOIN students s ON s.user_id = u.id AND s.deleted_at IS NULL
@@ -110,6 +118,7 @@ export async function loginUser(
     fullName: userRow.full_name,
     role: userRow.role,
     status: userRow.status,
+    mustChangePassword: Boolean(userRow.must_change_password),
     studentId: userRow.student_id ? Number(userRow.student_id) : null,
     rollNumber: userRow.roll_number ?? null,
     batchId: userRow.batch_id ? Number(userRow.batch_id) : null,
@@ -190,4 +199,238 @@ export async function revokeRefreshToken(rawRefreshToken?: string | null): Promi
     'UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = ? AND revoked_at IS NULL',
     [hashToken(rawRefreshToken)],
   );
+}
+
+export async function changeUserPassword(
+  actor: RequestUser,
+  currentPassword: string,
+  newPassword: string,
+  ipAddress: string | null,
+): Promise<{ changed: boolean }> {
+  if (currentPassword === newPassword) {
+    throw new ValidationError('New password must be different from current password');
+  }
+
+  return withTransaction(async (conn) => {
+    const rows = await queryRows<RowDataPacket & { password_hash: string }>(
+      conn,
+      'SELECT password_hash FROM users WHERE id = ? AND deleted_at IS NULL FOR UPDATE',
+      [actor.id],
+    );
+    const userRow = rows[0];
+    if (!userRow) {
+      throw new UnauthorizedError('User account not found');
+    }
+
+    const matches = await bcrypt.compare(currentPassword, userRow.password_hash);
+    if (!matches) {
+      throw new UnauthorizedError('Current password is incorrect');
+    }
+
+    const nextHash = await bcrypt.hash(newPassword, 12);
+    await executeStatement(
+      conn,
+      'UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?',
+      [nextHash, actor.id],
+    );
+
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'AUTH_PASSWORD_CHANGED',
+      entityType: 'USER',
+      entityId: actor.id,
+      details: { email: actor.email },
+      ipAddress,
+    });
+
+    return { changed: true };
+  });
+}
+
+function constantTimeHashEquals(hashA: string, hashB: string): boolean {
+  const bufA = Buffer.from(hashA, 'utf8');
+  const bufB = Buffer.from(hashB, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export async function requestPasswordReset(
+  email: string,
+  ipAddress: string | null,
+): Promise<ForgotPasswordResponseDto> {
+  const normalizedEmail = email.trim().toLowerCase();
+  const pool = getPool();
+
+  const users = await queryRows<
+    RowDataPacket & { id: number; email: string; full_name: string; role: UserRole; status: string }
+  >(
+    pool,
+    'SELECT id, email, full_name, role, status FROM users WHERE email = ? AND deleted_at IS NULL LIMIT 1',
+    [normalizedEmail],
+  );
+  const userRow = users[0];
+
+  if (!userRow || userRow.status !== USER_STATUS.ACTIVE) {
+    return {
+      sent: true,
+      message: 'If an active account exists for this email, a 6-digit verification code has been sent.',
+    };
+  }
+
+  const otpCode = String(crypto.randomInt(100000, 1000000));
+  const codeHash = hashToken(`${normalizedEmail}:${otpCode}`);
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+  await withTransaction(async (conn) => {
+    await executeStatement(
+      conn,
+      'UPDATE password_reset_codes SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL',
+      [userRow.id],
+    );
+    await executeStatement(
+      conn,
+      `INSERT INTO password_reset_codes (user_id, email, code_hash, expires_at)
+       VALUES (?, ?, ?, ?)`,
+      [userRow.id, normalizedEmail, codeHash, expiresAt],
+    );
+    await recordAuditLog(conn, {
+      actorId: userRow.id,
+      actorRole: userRow.role,
+      action: 'AUTH_PASSWORD_RESET_REQUESTED',
+      entityType: 'USER',
+      entityId: userRow.id,
+      details: { email: normalizedEmail },
+      ipAddress,
+    });
+  });
+
+  const emailResult = await sendPasswordResetCodeEmail(
+    normalizedEmail,
+    userRow.full_name,
+    otpCode,
+  );
+
+  return {
+    sent: true,
+    message:
+      emailResult.deliveryMode === 'EMAIL'
+        ? `A 6-digit verification code has been sent to ${normalizedEmail}.`
+        : `Verification code generated for ${normalizedEmail}.`,
+    deliveryMode: emailResult.deliveryMode,
+    ...(emailResult.devCode ? { devCode: emailResult.devCode } : {}),
+  };
+}
+
+export async function verifyPasswordResetCode(
+  email: string,
+  code: string,
+): Promise<{ valid: boolean }> {
+  const normalizedEmail = email.trim().toLowerCase();
+  const expectedHash = hashToken(`${normalizedEmail}:${code.trim()}`);
+
+  return withTransaction(async (conn) => {
+    const rows = await queryRows<
+      RowDataPacket & { id: number; code_hash: string; expires_at: Date; attempts: number }
+    >(
+      conn,
+      `SELECT id, code_hash, expires_at, attempts
+       FROM password_reset_codes
+       WHERE email = ? AND used_at IS NULL
+       ORDER BY created_at DESC, id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [normalizedEmail],
+    );
+    const row = rows[0];
+    if (!row || new Date(row.expires_at).getTime() <= Date.now() || Number(row.attempts) >= 5) {
+      throw new UnauthorizedError('Invalid or expired verification code');
+    }
+
+    if (!constantTimeHashEquals(row.code_hash, expectedHash)) {
+      await executeStatement(
+        conn,
+        'UPDATE password_reset_codes SET attempts = attempts + 1 WHERE id = ?',
+        [row.id],
+      );
+      throw new UnauthorizedError('Invalid or expired verification code');
+    }
+
+    return { valid: true };
+  });
+}
+
+export async function resetPasswordWithCode(
+  email: string,
+  code: string,
+  newPassword: string,
+  ipAddress: string | null,
+): Promise<{ reset: boolean }> {
+  const normalizedEmail = email.trim().toLowerCase();
+  const expectedHash = hashToken(`${normalizedEmail}:${code.trim()}`);
+
+  return withTransaction(async (conn) => {
+    const rows = await queryRows<
+      RowDataPacket & {
+        id: number;
+        user_id: number;
+        code_hash: string;
+        expires_at: Date;
+        attempts: number;
+        role: UserRole;
+      }
+    >(
+      conn,
+      `SELECT prc.id, prc.user_id, prc.code_hash, prc.expires_at, prc.attempts, u.role
+       FROM password_reset_codes prc
+       INNER JOIN users u ON u.id = prc.user_id AND u.deleted_at IS NULL
+       WHERE prc.email = ? AND prc.used_at IS NULL
+       ORDER BY prc.created_at DESC, prc.id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [normalizedEmail],
+    );
+    const row = rows[0];
+    if (!row || new Date(row.expires_at).getTime() <= Date.now() || Number(row.attempts) >= 5) {
+      throw new UnauthorizedError('Invalid or expired verification code');
+    }
+
+    if (!constantTimeHashEquals(row.code_hash, expectedHash)) {
+      await executeStatement(
+        conn,
+        'UPDATE password_reset_codes SET attempts = attempts + 1 WHERE id = ?',
+        [row.id],
+      );
+      throw new UnauthorizedError('Invalid or expired verification code');
+    }
+
+    const nextHash = await bcrypt.hash(newPassword, 12);
+    await executeStatement(
+      conn,
+      'UPDATE password_reset_codes SET used_at = NOW() WHERE id = ?',
+      [row.id],
+    );
+    await executeStatement(
+      conn,
+      'UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?',
+      [nextHash, row.user_id],
+    );
+    await executeStatement(
+      conn,
+      'UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL',
+      [row.user_id],
+    );
+
+    await recordAuditLog(conn, {
+      actorId: row.user_id,
+      actorRole: row.role,
+      action: 'AUTH_PASSWORD_RESET_COMPLETED',
+      entityType: 'USER',
+      entityId: row.user_id,
+      details: { email: normalizedEmail },
+      ipAddress,
+    });
+
+    return { reset: true };
+  });
 }

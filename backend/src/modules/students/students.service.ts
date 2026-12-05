@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs';
 import { RowDataPacket } from 'mysql2/promise';
-import { ROLES, USER_STATUS } from '@nec-elite/constants';
+import { DEFAULT_STUDENT_PASSWORD, ROLES, USER_STATUS } from '@nec-elite/constants';
 import type {
   IssuedStudentCredentialDto,
   StudentCreatedResponseDto,
@@ -15,7 +15,10 @@ import {
   parsePaginationParams,
 } from '../../utils/pagination';
 import { recordAuditLog } from '../audit/audit.service';
-import { generateSecureInitialPassword } from '../study-plan/study-plan.service';
+import {
+  allocateExistingCurriculumToStudentInTx,
+  formatStudentDisplayName,
+} from './student-identity';
 
 interface StudentRow extends RowDataPacket {
   id: number;
@@ -153,22 +156,47 @@ export async function createStudentWithBatch(
   assertBatchScope(actor, body.batchId);
 
   return withTransaction(async (conn) => {
-    const batchRows = await queryRows<RowDataPacket>(
+    const batchRows = await queryRows<
+      RowDataPacket & { id: number; batch_name: string; department_code: string }
+    >(
       conn,
-      'SELECT id FROM batches WHERE id = ? AND department_id = ? AND deleted_at IS NULL',
-      [body.batchId, body.departmentId],
+      `SELECT b.id, b.name AS batch_name, d.code AS department_code
+       FROM batches b
+       INNER JOIN departments d ON d.id = ? AND d.deleted_at IS NULL
+       WHERE b.id = ? AND b.deleted_at IS NULL
+         AND (
+           b.department_id = ?
+           OR EXISTS (SELECT 1 FROM batch_departments bd WHERE bd.batch_id = b.id AND bd.department_id = ?)
+         )
+       LIMIT 1`,
+      [body.departmentId, body.batchId, body.departmentId, body.departmentId],
     );
-    if (batchRows.length === 0) {
+    const batchInfo = batchRows[0];
+    if (!batchInfo) {
       throw new NotFoundError('Target batch in the specified department was not found');
     }
 
-    const defaultPassword = body.password ?? generateSecureInitialPassword(body.rollNumber);
+    const defaultPassword = body.password ?? DEFAULT_STUDENT_PASSWORD;
+    const mustChangePassword = body.password ? 0 : 1;
+    const displayFullName = formatStudentDisplayName(
+      body.fullName,
+      batchInfo.department_code,
+      batchInfo.batch_name,
+      body.rollNumber,
+    );
     const passwordHash = await bcrypt.hash(defaultPassword, 12);
 
     const userRes = await executeStatement(
       conn,
-      'INSERT INTO users (email, password_hash, full_name, role, status) VALUES (?, ?, ?, ?, ?)',
-      [body.email.toLowerCase(), passwordHash, body.fullName, ROLES.STUDENT, USER_STATUS.ACTIVE],
+      'INSERT INTO users (email, password_hash, full_name, role, status, must_change_password) VALUES (?, ?, ?, ?, ?, ?)',
+      [
+        body.email.toLowerCase(),
+        passwordHash,
+        displayFullName,
+        ROLES.STUDENT,
+        USER_STATUS.ACTIVE,
+        mustChangePassword,
+      ],
     );
     const userId = Number(userRes.insertId);
 
@@ -190,6 +218,8 @@ export async function createStudentWithBatch(
       'INSERT INTO student_streaks (student_id, current_streak, longest_streak) VALUES (?, 0, 0)',
       [studentId],
     );
+
+    await allocateExistingCurriculumToStudentInTx(conn, studentId, body.departmentId, body.batchId);
 
     await recordAuditLog(conn, {
       actorId: actor.id,
@@ -261,13 +291,14 @@ export async function resetStudentPassword(
       throw new NotFoundError('Student not found');
     }
 
-    const nextPassword = customPassword ?? generateSecureInitialPassword(student.roll_number);
+    const nextPassword = customPassword ?? DEFAULT_STUDENT_PASSWORD;
     const passwordHash = await bcrypt.hash(nextPassword, 12);
 
-    await executeStatement(conn, 'UPDATE users SET password_hash = ? WHERE id = ?', [
-      passwordHash,
-      student.user_id,
-    ]);
+    await executeStatement(
+      conn,
+      'UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?',
+      [passwordHash, student.user_id],
+    );
     await executeStatement(
       conn,
       'UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL',

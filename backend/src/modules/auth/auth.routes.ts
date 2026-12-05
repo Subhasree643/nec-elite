@@ -1,9 +1,23 @@
 import { Router } from 'express';
-import { loginSchema } from '@nec-elite/validation';
+import {
+  changePasswordSchema,
+  forgotPasswordRequestSchema,
+  loginSchema,
+  resetPasswordWithCodeSchema,
+  verifyResetCodeSchema,
+} from '@nec-elite/validation';
 import { env } from '../../config/env';
 import { authenticate, validateBody } from '../../middleware/auth';
 import { asyncHandler } from '../../utils/errors';
-import { loginUser, revokeRefreshToken, rotateRefreshToken } from './auth.service';
+import {
+  changeUserPassword,
+  loginUser,
+  requestPasswordReset,
+  resetPasswordWithCode,
+  revokeRefreshToken,
+  rotateRefreshToken,
+  verifyPasswordResetCode,
+} from './auth.service';
 
 const REFRESH_COOKIE_NAME = 'nec_refresh_token';
 
@@ -73,5 +87,53 @@ authRouter.get(
         status: 'ACTIVE',
       },
     });
+  }),
+);
+
+authRouter.post(
+  '/change-password',
+  authenticate,
+  validateBody(changePasswordSchema),
+  asyncHandler(async (req, res) => {
+    const { currentPassword, newPassword } = req.body as {
+      currentPassword: string;
+      newPassword: string;
+    };
+    const data = await changeUserPassword(req.user!, currentPassword, newPassword, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+authRouter.post(
+  '/forgot-password',
+  validateBody(forgotPasswordRequestSchema),
+  asyncHandler(async (req, res) => {
+    const { email } = req.body as { email: string };
+    const data = await requestPasswordReset(email, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+authRouter.post(
+  '/verify-reset-code',
+  validateBody(verifyResetCodeSchema),
+  asyncHandler(async (req, res) => {
+    const { email, code } = req.body as { email: string; code: string };
+    const data = await verifyPasswordResetCode(email, code);
+    res.json({ success: true, data });
+  }),
+);
+
+authRouter.post(
+  '/reset-password',
+  validateBody(resetPasswordWithCodeSchema),
+  asyncHandler(async (req, res) => {
+    const { email, code, newPassword } = req.body as {
+      email: string;
+      code: string;
+      newPassword: string;
+    };
+    const data = await resetPasswordWithCode(email, code, newPassword, req.ip ?? null);
+    res.json({ success: true, data });
   }),
 );

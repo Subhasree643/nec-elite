@@ -43,6 +43,7 @@ export function ExcelImportScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coord
   const [masterCommitted, setMasterCommitted] = useState<MasterTimetableCommitResponse | null>(null);
 
   const [selectedBatchId, setSelectedBatchId] = useState<number | null>(null);
+  const [selectedDeptId, setSelectedDeptId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -78,6 +79,10 @@ export function ExcelImportScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coord
     try {
       const fd = await buildExcelFormData(result.assets[0]);
       if (mode === 'masterTimetable') {
+        const chosenBatchId = selectedBatchId ?? batchesQuery.data?.data[0]?.id;
+        if (chosenBatchId) {
+          fd.append('batchId', String(chosenBatchId));
+        }
         const res = await mobileApiClient.analyzeMasterTimetable(fd);
         setMasterAnalysis(res.data);
       } else {
@@ -111,12 +116,14 @@ export function ExcelImportScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coord
         }
         const res = await mobileApiClient.previewStudentExcel(staged.importBatchId, {
           sheetName: staged.selectedSheet,
-          departmentId: batch.departmentId,
+          departmentId: selectedDeptId ?? null,
           batchId: batch.id,
           columnMapping: {
-            rollNumber: headers.find((h) => /roll/i.test(h)) ?? headers[0] ?? 'rollNumber',
-            email: headers.find((h) => /mail/i.test(h)) ?? headers[1] ?? 'email',
-            fullName: headers.find((h) => /name/i.test(h)) ?? headers[2] ?? 'fullName',
+            rollNumber: headers.find((h) => /roll|reg/i.test(h)),
+            email: headers.find((h) => /mail/i.test(h)) ?? headers[0] ?? 'email',
+            fullName: headers.find((h) => /name|student/i.test(h)),
+            departmentCode: headers.find((h) => /dept|department|branch/i.test(h)),
+            batchLabel: headers.find((h) => /batch|year/i.test(h)),
           },
         });
         setPreview(res.data);
@@ -207,12 +214,28 @@ export function ExcelImportScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coord
         }
         subtitle={
           mode === 'masterTimetable'
-            ? 'Analyzes Common + AI&DS/IT/CSE sections and allocates dept-wise tasks.'
+            ? 'Analyzes Common + track courses per Batch and allocates dept-wise tasks.'
             : mode === 'students'
-              ? 'Generates unique login credentials and preserves leading zeros.'
+              ? 'Default password nec@123 & username format SUBHASREE G B - CSE 2025.'
               : 'Analyzes timetable rows and allocates day-wise tasks to each student.'
         }
       >
+        {mode === 'masterTimetable' && (batchesQuery.data?.data.length ?? 0) > 0 && (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+            {batchesQuery.data?.data.map((b) => (
+              <PrimaryButton
+                key={b.id}
+                label={`Batch ${b.name}`}
+                variant={
+                  (selectedBatchId ?? batchesQuery.data?.data[0]?.id) === b.id
+                    ? 'primary'
+                    : 'secondary'
+                }
+                onPress={() => setSelectedBatchId(b.id)}
+              />
+            ))}
+          </View>
+        )}
         <PrimaryButton
           label={busy ? 'Processing...' : 'Pick Excel / CSV File'}
           onPress={() => void handlePickExcel()}
@@ -273,13 +296,40 @@ export function ExcelImportScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coord
                 {batchesQuery.data?.data.map((b) => (
                   <PrimaryButton
                     key={b.id}
-                    label={b.name}
+                    label={`${b.name} (${b.departmentCode})`}
                     variant={
                       (selectedBatchId ?? batchesQuery.data?.data[0]?.id) === b.id
                         ? 'primary'
                         : 'secondary'
                     }
-                    onPress={() => setSelectedBatchId(b.id)}
+                    onPress={() => {
+                      setSelectedBatchId(b.id);
+                      setSelectedDeptId(null);
+                    }}
+                  />
+                ))}
+              </View>
+              <Text style={{ fontWeight: '600', marginTop: 6 }}>
+                Department Fallback (optional if Excel has Dept column):
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <PrimaryButton
+                  label="Auto from Excel"
+                  variant={selectedDeptId === null ? 'primary' : 'secondary'}
+                  onPress={() => setSelectedDeptId(null)}
+                />
+                {(
+                  (
+                    batchesQuery.data?.data.find(
+                      (b) => b.id === (selectedBatchId ?? batchesQuery.data?.data[0]?.id),
+                    )?.departments ?? []
+                  )
+                ).map((d) => (
+                  <PrimaryButton
+                    key={d.id}
+                    label={d.code}
+                    variant={selectedDeptId === d.id ? 'primary' : 'secondary'}
+                    onPress={() => setSelectedDeptId(d.id)}
                   />
                 ))}
               </View>
@@ -313,9 +363,11 @@ export function ExcelImportScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coord
             >
               <View style={{ flex: 1 }}>
                 <Text style={{ fontWeight: '600' }}>
-                  {r.rollNumber} — {r.fullName}
+                  {r.displayUsername ?? r.fullName}
                 </Text>
-                <Text style={{ fontSize: 12, color: '#64748b' }}>{r.email}</Text>
+                <Text style={{ fontSize: 12, color: '#64748b' }}>
+                  {r.rollNumber} • {r.departmentCode ?? '—'} • {r.email}
+                </Text>
               </View>
               <MobileBadge value={r.rowStatus} />
             </View>

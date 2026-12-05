@@ -36,6 +36,15 @@ const envSchema = z.object({
   AI_PROVIDER: z.enum(['gemini', 'openai', 'deterministic']).default('deterministic'),
   AI_API_KEY: z.string().optional().default(''),
   AI_MODEL: z.string().default('gemini-2.5-flash'),
+  SMTP_HOST: z.string().optional().default(''),
+  SMTP_PORT: z.coerce.number().int().positive().default(587),
+  SMTP_SECURE: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
+  SMTP_USER: z.string().optional().default(''),
+  SMTP_PASS: z.string().optional().default(''),
+  SMTP_FROM: z.string().default('NEC Elite Platform <no-reply@nec.edu.in>'),
   SEED_ADMIN_EMAIL: z.string().email().default('admin@nec.edu.in'),
   SEED_ADMIN_PASSWORD: z.string().min(8).default('Admin@123456'),
 });

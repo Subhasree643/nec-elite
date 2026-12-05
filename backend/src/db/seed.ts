@@ -1,8 +1,15 @@
 import bcrypt from 'bcryptjs';
+import { RowDataPacket } from 'mysql2/promise';
 import { ROLES, USER_STATUS } from '@nec-elite/constants';
 import { env } from '../config/env';
-import { closePool, withTransaction } from './pool';
+import { closePool, executeStatement, queryRows, withTransaction } from './pool';
 import { runMigrations } from './migrate';
+
+const CORE_DEPARTMENTS = [
+  { code: 'CSE', name: 'Computer Science and Engineering' },
+  { code: 'IT', name: 'Information Technology' },
+  { code: 'AI&DS', name: 'Artificial Intelligence and Data Science' },
+];
 
 const DEFAULT_TOPICS = [
   { slug: 'arrays-hashing', name: 'Arrays & Hashing', description: 'Frequency maps, prefix sums, and array manipulation' },
@@ -47,6 +54,45 @@ export async function runSeed(): Promise<void> {
          ON DUPLICATE KEY UPDATE name = VALUES(name), description = VALUES(description)`,
         [badge.code, badge.name, badge.description],
       );
+    }
+
+    const deptIds: number[] = [];
+    for (const dept of CORE_DEPARTMENTS) {
+      await conn.execute(
+        `INSERT INTO departments (code, name)
+         VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE name = VALUES(name)`,
+        [dept.code, dept.name],
+      );
+      const deptRows = await queryRows<RowDataPacket & { id: number }>(
+        conn,
+        'SELECT id FROM departments WHERE code = ? AND deleted_at IS NULL LIMIT 1',
+        [dept.code],
+      );
+      if (deptRows[0]) {
+        deptIds.push(Number(deptRows[0].id));
+      }
+    }
+
+    const existingBatchCount = await queryRows<RowDataPacket & { cnt: number }>(
+      conn,
+      'SELECT COUNT(*) AS cnt FROM batches WHERE deleted_at IS NULL',
+    );
+    if (Number(existingBatchCount[0]?.cnt ?? 0) === 0 && deptIds.length > 0) {
+      const today = new Date().toISOString().slice(0, 10);
+      const batchRes = await executeStatement(
+        conn,
+        `INSERT INTO batches (department_id, name, academic_year, start_date, status, current_academic_day, allow_future_tasks)
+         VALUES (?, '2025', '2025-2026', ?, 'ACTIVE', 1, 0)`,
+        [deptIds[0], today],
+      );
+      const batchId = Number(batchRes.insertId);
+      for (const dId of deptIds) {
+        await conn.execute(
+          'INSERT IGNORE INTO batch_departments (batch_id, department_id) VALUES (?, ?)',
+          [batchId, dId],
+        );
+      }
     }
   });
 }

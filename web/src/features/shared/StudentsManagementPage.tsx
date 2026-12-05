@@ -84,7 +84,9 @@ export function StudentsManagementPage({
       email: form.email,
       fullName: form.fullName,
       phone: form.phone || null,
-      departmentId: Number(form.departmentId || selectedBatch?.departmentId),
+      departmentId: Number(
+        form.departmentId || selectedBatch?.departments?.[0]?.id || selectedBatch?.departmentId,
+      ),
       batchId: Number(form.batchId),
     });
     if (!parsed.success) {
@@ -247,7 +249,7 @@ export function StudentsManagementPage({
               <label>Batch</label>
               <select
                 value={form.batchId}
-                onChange={(e) => setForm({ ...form, batchId: e.target.value })}
+                onChange={(e) => setForm({ ...form, batchId: e.target.value, departmentId: '' })}
                 required
               >
                 <option value="">Select Batch...</option>
@@ -258,6 +260,26 @@ export function StudentsManagementPage({
                 ))}
               </select>
             </div>
+            {form.batchId && (
+              <div className="form-field">
+                <label>Department</label>
+                <select
+                  value={form.departmentId}
+                  onChange={(e) => setForm({ ...form, departmentId: e.target.value })}
+                  required
+                >
+                  <option value="">Select Department...</option>
+                  {(
+                    batchesQuery.data?.data.find((b) => b.id === Number(form.batchId))
+                      ?.departments ?? []
+                  ).map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.code} — {d.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             {formError && <div className="error-text">{formError}</div>}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button type="button" className="btn-secondary" onClick={() => setShowCreate(false)}>

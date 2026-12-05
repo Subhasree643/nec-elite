@@ -111,161 +111,189 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
     const app = createApp();
     const pool = getPool();
     const suffix = Date.now().toString().slice(-5);
+    const createdBatchIds: number[] = [];
+    const createdUserEmails: string[] = [];
+    let createdImportId: number | null = null;
 
-    const adminLogin = await request(app)
-      .post('/api/v1/auth/login')
-      .send({ email: env.SEED_ADMIN_EMAIL, password: env.SEED_ADMIN_PASSWORD });
-    expect(adminLogin.status).toBe(200);
-    const adminToken = adminLogin.body.data.tokens.accessToken as string;
+    try {
+      const adminLogin = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: env.SEED_ADMIN_EMAIL, password: env.SEED_ADMIN_PASSWORD });
+      expect(adminLogin.status).toBe(200);
+      const adminToken = adminLogin.body.data.tokens.accessToken as string;
 
-    // Ensure CSE, IT, and AI&DS departments exist dynamically
-    const ensureDept = async (code: string, name: string) => {
-      const existing = await pool.query('SELECT id FROM departments WHERE code = ? AND deleted_at IS NULL LIMIT 1', [code]);
-      const rows = existing[0] as Array<{ id: number }>;
-      if (rows[0]) return Number(rows[0].id);
-      const res = await request(app)
-        .post('/api/v1/admin/departments')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ code, name });
-      expect(res.status).toBe(201);
-      return res.body.data.id as number;
-    };
+      // Ensure CSE, IT, and AI&DS departments exist dynamically
+      const ensureDept = async (code: string, name: string) => {
+        const existing = await pool.query(
+          'SELECT id FROM departments WHERE code = ? AND deleted_at IS NULL LIMIT 1',
+          [code],
+        );
+        const rows = existing[0] as Array<{ id: number }>;
+        if (rows[0]) return Number(rows[0].id);
+        const res = await request(app)
+          .post('/api/v1/admin/departments')
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({ code, name });
+        expect(res.status).toBe(201);
+        return res.body.data.id as number;
+      };
 
-    const cseDeptId = await ensureDept('CSE', 'Computer Science and Engineering');
-    const itDeptId = await ensureDept('IT', 'Information Technology');
-    const aidsDeptId = await ensureDept('AI&DS', 'Artificial Intelligence and Data Science');
+      const cseDeptId = await ensureDept('CSE', 'Computer Science and Engineering');
+      const itDeptId = await ensureDept('IT', 'Information Technology');
+      const aidsDeptId = await ensureDept('AI&DS', 'Artificial Intelligence and Data Science');
 
-    // Create 1 batch & 1 student per department
-    const createStudentInDept = async (deptId: number, tag: string) => {
-      const bRes = await request(app)
+      // Create ONE multi-department Batch containing CSE, IT, and AI&DS
+      const batchRes = await request(app)
         .post('/api/v1/admin/batches')
         .set('Authorization', `Bearer ${adminToken}`)
         .send({
-          departmentId: deptId,
-          name: `Elite-${tag}-${suffix}`,
+          departmentIds: [cseDeptId, itDeptId, aidsDeptId],
+          name: `TestBatch-${suffix}`,
           academicYear: '2026-2027',
           startDate: '2026-12-01',
         });
-      expect(bRes.status).toBe(201);
-      const batchId = bRes.body.data.id as number;
+      expect(batchRes.status).toBe(201);
+      const sharedBatchId = batchRes.body.data.id as number;
+      createdBatchIds.push(sharedBatchId);
 
-      const sRes = await request(app)
-        .post('/api/v1/admin/students')
+      // Create 1 student per department in that same multi-dept batch
+      const createStudentInDept = async (deptId: number, tag: string) => {
+        const email = `${tag.toLowerCase()}.${suffix}@nec.edu.in`;
+        createdUserEmails.push(email);
+        const sRes = await request(app)
+          .post('/api/v1/admin/students')
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({
+            rollNumber: `${tag}${suffix}`,
+            email,
+            fullName: `Student ${tag}`,
+            departmentId: deptId,
+            batchId: sharedBatchId,
+          });
+        expect(sRes.status).toBe(201);
+        return sRes.body.data.issuedCredential as { email: string; initialPassword: string };
+      };
+
+      const cseCred = await createStudentInDept(cseDeptId, 'CSE');
+      const itCred = await createStudentInDept(itDeptId, 'IT');
+      const aidsCred = await createStudentInDept(aidsDeptId, 'AIDS');
+
+      // Admin uploads Master Timetable Workbook targeted to that Batch
+      const wbBuf = buildReferenceMasterWorkbookBuffer();
+      const analyzeRes = await request(app)
+        .post('/api/v1/imports/master-timetable/analyze')
         .set('Authorization', `Bearer ${adminToken}`)
-        .send({
-          rollNumber: `${tag}${suffix}`,
-          email: `${tag.toLowerCase()}.${suffix}@nec.edu.in`,
-          fullName: `Student ${tag}`,
-          departmentId: deptId,
-          batchId,
+        .field('batchId', String(sharedBatchId))
+        .attach('file', wbBuf, 'reference-timetable.xlsx');
+      expect(analyzeRes.status).toBe(201);
+      expect(analyzeRes.body.data.validationErrors).toEqual([]);
+      const importId = analyzeRes.body.data.importId as number;
+      createdImportId = importId;
+
+      const commitRes = await request(app)
+        .post(`/api/v1/imports/master-timetable/${importId}/commit`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(commitRes.status).toBe(200);
+      expect(commitRes.body.data.coursesUpserted).toBe(10);
+
+      const doubleCommit = await request(app)
+        .post(`/api/v1/imports/master-timetable/${importId}/commit`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(doubleCommit.status).toBe(409);
+
+      const fetchStudyPlan = async (cred: { email: string; initialPassword: string }) => {
+        const login = await request(app).post('/api/v1/auth/login').send({
+          email: cred.email,
+          password: cred.initialPassword,
         });
-      expect(sRes.status).toBe(201);
-      return sRes.body.data.issuedCredential as { email: string; initialPassword: string };
-    };
-
-    const cseCred = await createStudentInDept(cseDeptId, 'CSE');
-    const itCred = await createStudentInDept(itDeptId, 'IT');
-    const aidsCred = await createStudentInDept(aidsDeptId, 'AIDS');
-
-    // Admin uploads Master Timetable Workbook
-    const wbBuf = buildReferenceMasterWorkbookBuffer();
-    const analyzeRes = await request(app)
-      .post('/api/v1/imports/master-timetable/analyze')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .attach('file', wbBuf, 'reference-timetable.xlsx');
-    expect(analyzeRes.status).toBe(201);
-    expect(analyzeRes.body.data.validationErrors).toEqual([]);
-    const importId = analyzeRes.body.data.importId as number;
-
-    const commitRes = await request(app)
-      .post(`/api/v1/imports/master-timetable/${importId}/commit`)
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(commitRes.status).toBe(200);
-    expect(commitRes.body.data.coursesUpserted).toBe(10);
-
-    // Double commit rejected (ACID isolation)
-    const doubleCommit = await request(app)
-      .post(`/api/v1/imports/master-timetable/${importId}/commit`)
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(doubleCommit.status).toBe(409);
-
-    const fetchStudyPlan = async (cred: { email: string; initialPassword: string }) => {
-      const login = await request(app).post('/api/v1/auth/login').send({
-        email: cred.email,
-        password: cred.initialPassword,
-      });
-      expect(login.status).toBe(200);
-      const token = login.body.data.tokens.accessToken as string;
-      const plan = await request(app)
-        .get('/api/v1/student/study-plan?limit=100')
-        .set('Authorization', `Bearer ${token}`);
-      expect(plan.status).toBe(200);
-      return plan.body as {
-        data: Array<{
-          academicDayNumber: number;
-          subjectName: string;
-          courseCode: string | null;
-          onlineCourses: string | null;
-          assessmentDetails: string | null;
-        }>;
-        meta: {
-          currentAcademicDay: number;
-          allowFutureTasks: boolean;
-          hiddenFutureTasksCount: number;
+        expect(login.status).toBe(200);
+        const token = login.body.data.tokens.accessToken as string;
+        const plan = await request(app)
+          .get('/api/v1/student/study-plan?limit=100')
+          .set('Authorization', `Bearer ${token}`);
+        expect(plan.status).toBe(200);
+        return plan.body as {
+          data: Array<{
+            academicDayNumber: number;
+            subjectName: string;
+            courseCode: string | null;
+            onlineCourses: string | null;
+            assessmentDetails: string | null;
+          }>;
+          meta: {
+            currentAcademicDay: number;
+            allowFutureTasks: boolean;
+            hiddenFutureTasksCount: number;
+          };
         };
       };
-    };
 
-    // By default (Day 1, allowFutureTasks = false), student only sees Day 1 tasks
-    const cseLocked = await fetchStudyPlan(cseCred);
-    expect(cseLocked.meta.allowFutureTasks).toBe(false);
-    expect(cseLocked.meta.hiddenFutureTasksCount).toBeGreaterThan(0);
-    expect(cseLocked.data.every((t) => t.academicDayNumber <= cseLocked.meta.currentAcademicDay)).toBe(true);
+      const cseLocked = await fetchStudyPlan(cseCred);
+      expect(cseLocked.meta.allowFutureTasks).toBe(false);
+      expect(cseLocked.meta.hiddenFutureTasksCount).toBeGreaterThan(0);
+      expect(cseLocked.data.every((t) => t.academicDayNumber <= cseLocked.meta.currentAcademicDay)).toBe(true);
 
-    // Admin enables future tasks visibility -> students can now view future days too
-    const toggleRes = await request(app)
-      .patch('/api/v1/admin/settings/future-tasks')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ allowFutureTasks: true });
-    expect(toggleRes.status).toBe(200);
+      const toggleRes = await request(app)
+        .patch('/api/v1/admin/settings/future-tasks')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ allowFutureTasks: true });
+      expect(toggleRes.status).toBe(200);
 
-    const csePlan = (await fetchStudyPlan(cseCred)).data;
-    const itPlan = (await fetchStudyPlan(itCred)).data;
-    const aidsPlan = (await fetchStudyPlan(aidsCred)).data;
+      const csePlan = (await fetchStudyPlan(cseCred)).data;
+      const itPlan = (await fetchStudyPlan(itCred)).data;
+      const aidsPlan = (await fetchStudyPlan(aidsCred)).data;
 
-    // Common courses + daily aptitude allocated to ALL 3 departments
-    for (const plan of [csePlan, itPlan, aidsPlan]) {
-      expect(plan.some((t) => t.courseCode?.includes('23CS11C'))).toBe(true);
-      expect(plan.some((t) => t.courseCode === '23AD43C / 23IT35C')).toBe(true);
-      expect(plan.filter((t) => t.courseCode?.includes('23GN04C')).length).toBe(89);
-      const cnTask = plan.find((t) => t.courseCode === '23AD43C / 23IT35C');
-      expect(cnTask?.onlineCourses).toContain('NPTEL: Computer Networks');
-      expect(cnTask?.assessmentDetails).toContain('30-question CN quiz');
+      for (const plan of [csePlan, itPlan, aidsPlan]) {
+        expect(plan.some((t) => t.courseCode?.includes('23CS11C'))).toBe(true);
+        expect(plan.some((t) => t.courseCode === '23AD43C / 23IT35C')).toBe(true);
+        expect(plan.filter((t) => t.courseCode?.includes('23GN04C')).length).toBe(89);
+        const cnTask = plan.find((t) => t.courseCode === '23AD43C / 23IT35C');
+        expect(cnTask?.onlineCourses).toContain('NPTEL: Computer Networks');
+        expect(cnTask?.assessmentDetails).toContain('30-question CN quiz');
+      }
+
+      expect(csePlan.some((t) => t.courseCode?.includes('23CS42C'))).toBe(true);
+      expect(csePlan.some((t) => t.courseCode?.includes('23IT42C'))).toBe(false);
+      expect(csePlan.some((t) => t.courseCode?.includes('23AD42C'))).toBe(false);
+
+      expect(itPlan.some((t) => t.courseCode?.includes('23IT42C'))).toBe(true);
+      expect(itPlan.some((t) => t.courseCode?.includes('23CS42C'))).toBe(false);
+      expect(itPlan.some((t) => t.courseCode?.includes('23AD44C'))).toBe(false);
+
+      expect(aidsPlan.some((t) => t.courseCode?.includes('23AD42C'))).toBe(true);
+      expect(aidsPlan.some((t) => t.courseCode?.includes('23AD44C'))).toBe(true);
+      expect(aidsPlan.some((t) => t.subjectName === 'Total Quality Management')).toBe(true);
+      expect(aidsPlan.some((t) => t.courseCode?.includes('23CS42C'))).toBe(false);
+      expect(aidsPlan.some((t) => t.courseCode?.includes('23IT42C'))).toBe(false);
+
+      const relockRes = await request(app)
+        .patch('/api/v1/admin/settings/future-tasks')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ allowFutureTasks: false });
+      expect(relockRes.status).toBe(200);
+      const cseRelocked = await fetchStudyPlan(cseCred);
+      expect(cseRelocked.meta.allowFutureTasks).toBe(false);
+      expect(cseRelocked.meta.hiddenFutureTasksCount).toBeGreaterThan(0);
+    } finally {
+      for (const bid of createdBatchIds) {
+        await pool.query('DELETE FROM student_batch_assignments WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM notifications WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM curriculum_day_schedules WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM curriculum_courses WHERE batch_id = ?', [bid]);
+      }
+      if (createdImportId) {
+        await pool.query('DELETE FROM master_timetable_imports WHERE id = ?', [createdImportId]);
+      }
+      for (const email of createdUserEmails) {
+        const [uRows] = await pool.query('SELECT id FROM users WHERE email = ?', [email]);
+        for (const u of uRows as Array<{ id: number }>) {
+          await pool.query('DELETE FROM students WHERE user_id = ?', [u.id]);
+          await pool.query('DELETE FROM users WHERE id = ?', [u.id]);
+        }
+      }
+      for (const bid of createdBatchIds) {
+        await pool.query('DELETE FROM batches WHERE id = ?', [bid]);
+      }
     }
-
-    // Strict department isolation:
-    expect(csePlan.some((t) => t.courseCode?.includes('23CS42C'))).toBe(true);
-    expect(csePlan.some((t) => t.courseCode?.includes('23IT42C'))).toBe(false);
-    expect(csePlan.some((t) => t.courseCode?.includes('23AD42C'))).toBe(false);
-
-    expect(itPlan.some((t) => t.courseCode?.includes('23IT42C'))).toBe(true);
-    expect(itPlan.some((t) => t.courseCode?.includes('23CS42C'))).toBe(false);
-    expect(itPlan.some((t) => t.courseCode?.includes('23AD44C'))).toBe(false);
-
-    expect(aidsPlan.some((t) => t.courseCode?.includes('23AD42C'))).toBe(true);
-    expect(aidsPlan.some((t) => t.courseCode?.includes('23AD44C'))).toBe(true);
-    expect(aidsPlan.some((t) => t.subjectName === 'Total Quality Management')).toBe(true);
-    expect(aidsPlan.some((t) => t.courseCode?.includes('23CS42C'))).toBe(false);
-    expect(aidsPlan.some((t) => t.courseCode?.includes('23IT42C'))).toBe(false);
-
-    // Admin re-locks future tasks -> students again see only past & current days
-    const relockRes = await request(app)
-      .patch('/api/v1/admin/settings/future-tasks')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ allowFutureTasks: false });
-    expect(relockRes.status).toBe(200);
-    const cseRelocked = await fetchStudyPlan(cseCred);
-    expect(cseRelocked.meta.allowFutureTasks).toBe(false);
-    expect(cseRelocked.meta.hiddenFutureTasksCount).toBeGreaterThan(0);
   });
 });

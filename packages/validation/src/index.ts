@@ -14,6 +14,26 @@ export const loginSchema = z.object({
   password: z.string().min(6, 'Password must be at least 6 characters').max(128),
 });
 
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Current password is required').max(128),
+  newPassword: z.string().min(6, 'New password must be at least 6 characters').max(128),
+});
+
+export const forgotPasswordRequestSchema = z.object({
+  email: z.string().trim().email('Valid college email is required').max(190),
+});
+
+export const verifyResetCodeSchema = z.object({
+  email: z.string().trim().email('Valid email is required').max(190),
+  code: z.string().trim().regex(/^\d{6}$/, 'Verification code must be 6 digits'),
+});
+
+export const resetPasswordWithCodeSchema = z.object({
+  email: z.string().trim().email('Valid email is required').max(190),
+  code: z.string().trim().regex(/^\d{6}$/, 'Verification code must be 6 digits'),
+  newPassword: z.string().min(6, 'New password must be at least 6 characters').max(128),
+});
+
 export const paginationQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(PAGINATION.DEFAULT_PAGE),
   limit: z.coerce
@@ -51,25 +71,33 @@ export const createDepartmentSchema = z.object({
   name: z.string().trim().min(2).max(120),
 });
 
-export const createBatchSchema = z.object({
-  departmentId: z.number().int().positive(),
-  name: z.string().trim().min(2).max(80),
-  academicYear: z.string().trim().min(4).max(20),
-  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
-  status: z
-    .enum([
-      BATCH_STATUS.PLANNED,
-      BATCH_STATUS.ACTIVE,
-      BATCH_STATUS.COMPLETED,
-      BATCH_STATUS.ARCHIVED,
-    ])
-    .optional()
-    .default(BATCH_STATUS.ACTIVE),
-});
+export const createBatchSchema = z
+  .object({
+    departmentId: z.number().int().positive().optional(),
+    departmentIds: z.array(z.number().int().positive()).optional(),
+    name: z.string().trim().min(2).max(80),
+    academicYear: z.string().trim().min(4).max(20),
+    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    status: z
+      .enum([
+        BATCH_STATUS.PLANNED,
+        BATCH_STATUS.ACTIVE,
+        BATCH_STATUS.COMPLETED,
+        BATCH_STATUS.ARCHIVED,
+      ])
+      .optional()
+      .default(BATCH_STATUS.ACTIVE),
+  })
+  .refine((v) => Boolean(v.departmentId) || (v.departmentIds && v.departmentIds.length > 0), {
+    message: 'Select at least one department for the batch',
+    path: ['departmentIds'],
+  });
 
 export const updateBatchSchema = z.object({
   name: z.string().trim().min(2).max(80).optional(),
+  academicYear: z.string().trim().min(4).max(20).optional(),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   status: z
     .enum([
       BATCH_STATUS.PLANNED,
@@ -81,6 +109,7 @@ export const updateBatchSchema = z.object({
   endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   currentAcademicDay: z.number().int().min(1).max(365).optional(),
   allowFutureTasks: z.boolean().optional(),
+  departmentIds: z.array(z.number().int().positive()).min(1).optional(),
   version: z.number().int().positive(),
 });
 
@@ -98,7 +127,7 @@ export const createStudentSchema = z.object({
     .regex(/^[A-Za-z0-9_-]+$/, 'Invalid roll number format'),
   email: z.string().trim().email().max(190),
   fullName: z.string().trim().min(2).max(120),
-  password: z.string().min(8).max(128).optional(),
+  password: z.string().min(6).max(128).optional(),
   phone: z.string().trim().max(20).nullable().optional(),
   departmentId: z.number().int().positive(),
   batchId: z.number().int().positive(),
@@ -119,12 +148,14 @@ export const studentSelfProfileUpdateSchema = z.object({
 
 export const excelMappingSchema = z.object({
   sheetName: z.string().trim().min(1).max(120),
-  departmentId: z.number().int().positive(),
+  departmentId: z.number().int().positive().nullable().optional(),
   batchId: z.number().int().positive(),
   columnMapping: z.object({
-    rollNumber: z.string().trim().min(1),
+    rollNumber: z.string().trim().optional(),
     email: z.string().trim().min(1),
-    fullName: z.string().trim().min(1),
+    fullName: z.string().trim().optional(),
+    departmentCode: z.string().trim().optional(),
+    batchLabel: z.string().trim().optional(),
     phone: z.string().trim().optional(),
     password: z.string().trim().optional(),
   }),

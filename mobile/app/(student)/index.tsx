@@ -13,10 +13,12 @@ import {
   PrimaryButton,
   ScreenScroll,
 } from '../../src/components/MobileUi';
+import { useMobileAuth } from '../../src/context/AuthContext';
 import { mobileApiClient } from '../../src/services/api';
 
 export default function StudentHomeScreen() {
   const router = useRouter();
+  const { user } = useMobileAuth();
   const dashQuery = useQuery({
     queryKey: ['mobile-student-dashboard'],
     queryFn: () => mobileApiClient.getStudentDashboard(),
@@ -59,6 +61,17 @@ export default function StudentHomeScreen() {
       }}
     >
       <MobileStateView loading={dashQuery.isLoading} error={dashQuery.error}>
+        {user?.mustChangePassword && (
+          <MobileCard
+            title="First Login: Change Default Password"
+            subtitle="You signed in with the default password. Set your own password in Profile."
+          >
+            <PrimaryButton
+              label="Change Password Now"
+              onPress={() => router.push('/(student)/profile')}
+            />
+          </MobileCard>
+        )}
         <MobileKpiGrid
           items={[
             { label: 'Current Streak', value: `${data.streak?.currentStreak ?? 0}d` },

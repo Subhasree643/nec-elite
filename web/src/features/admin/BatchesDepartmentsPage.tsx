@@ -8,11 +8,12 @@ export function BatchesDepartmentsPage() {
   const [page, setPage] = useState(1);
   const [deptForm, setDeptForm] = useState({ code: '', name: '' });
   const [batchForm, setBatchForm] = useState({
-    departmentId: '',
+    departmentIds: [] as number[],
     name: '',
     academicYear: '2026-2027',
     startDate: new Date().toISOString().slice(0, 10),
   });
+  const [batchError, setBatchError] = useState<string | null>(null);
 
   const deptsQuery = useQuery({
     queryKey: ['departments'],
@@ -35,16 +36,27 @@ export function BatchesDepartmentsPage() {
   const createBatch = useMutation({
     mutationFn: () =>
       apiClient.createBatch({
-        departmentId: Number(batchForm.departmentId),
+        departmentIds: batchForm.departmentIds,
         name: batchForm.name,
         academicYear: batchForm.academicYear,
         startDate: batchForm.startDate,
       }),
     onSuccess: () => {
-      setBatchForm({ ...batchForm, name: '' });
+      setBatchError(null);
+      setBatchForm({ ...batchForm, name: '', departmentIds: [] });
       void qc.invalidateQueries({ queryKey: ['batches'] });
     },
+    onError: (err) => setBatchError(err instanceof Error ? err.message : 'Batch creation failed'),
   });
+
+  const toggleDeptSelection = (deptId: number) => {
+    setBatchForm((prev) => ({
+      ...prev,
+      departmentIds: prev.departmentIds.includes(deptId)
+        ? prev.departmentIds.filter((id) => id !== deptId)
+        : [...prev.departmentIds, deptId],
+    }));
+  };
 
   const updateBatchMutation = useMutation({
     mutationFn: (vars: {
@@ -133,46 +145,61 @@ export function BatchesDepartmentsPage() {
 
       <Card title="Academic Batches & Roadmap Day Controls">
         <form
-          className="filter-group"
+          className="form-grid"
           style={{ marginBottom: 14 }}
           onSubmit={(e) => {
             e.preventDefault();
+            setBatchError(null);
+            if (batchForm.departmentIds.length === 0) {
+              setBatchError('Select at least one department for this batch');
+              return;
+            }
             createBatch.mutate();
           }}
         >
-          <select
-            value={batchForm.departmentId}
-            onChange={(e) => setBatchForm({ ...batchForm, departmentId: e.target.value })}
-            required
-          >
-            <option value="">Department...</option>
-            {deptsQuery.data?.data.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.code}
-              </option>
-            ))}
-          </select>
-          <input
-            placeholder="Batch Name (e.g. Elite-2026-A)"
-            value={batchForm.name}
-            onChange={(e) => setBatchForm({ ...batchForm, name: e.target.value })}
-            required
-          />
-          <input
-            placeholder="Academic Year"
-            value={batchForm.academicYear}
-            onChange={(e) => setBatchForm({ ...batchForm, academicYear: e.target.value })}
-            required
-          />
-          <input
-            type="date"
-            value={batchForm.startDate}
-            onChange={(e) => setBatchForm({ ...batchForm, startDate: e.target.value })}
-            required
-          />
-          <button type="submit" className="btn-primary">
-            Create Batch
-          </button>
+          <div className="filter-group">
+            <input
+              placeholder="Batch Name (e.g. 2025, 2026, 2027)"
+              value={batchForm.name}
+              onChange={(e) => setBatchForm({ ...batchForm, name: e.target.value })}
+              required
+            />
+            <input
+              placeholder="Academic Year (e.g. 2026-2027)"
+              value={batchForm.academicYear}
+              onChange={(e) => setBatchForm({ ...batchForm, academicYear: e.target.value })}
+              required
+            />
+            <input
+              type="date"
+              value={batchForm.startDate}
+              onChange={(e) => setBatchForm({ ...batchForm, startDate: e.target.value })}
+              required
+            />
+            <button type="submit" className="btn-primary" disabled={createBatch.isPending}>
+              Create Batch
+            </button>
+          </div>
+          <div className="filter-group" style={{ gap: 8 }}>
+            <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+              Departments in Batch:
+            </span>
+            {deptsQuery.data?.data.map((d) => {
+              const selected = batchForm.departmentIds.includes(d.id);
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  className={selected ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
+                  onClick={() => toggleDeptSelection(d.id)}
+                >
+                  {selected ? '✓ ' : ''}
+                  {d.code}
+                </button>
+              );
+            })}
+          </div>
+          {batchError && <div className="error-text">{batchError}</div>}
         </form>
 
         <StateView

@@ -77,14 +77,25 @@ export function ExcelImportPage({ rolePrefix }: { rolePrefix: 'admin' | 'coordin
 }
 
 function MasterTimetableExcelSection() {
+  const [targetBatchId, setTargetBatchId] = useState<number | ''>('');
   const [analysis, setAnalysis] = useState<MasterTimetablePreviewResponse | null>(null);
   const [committed, setCommitted] = useState<MasterTimetableCommitResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const batchesQuery = useQuery({
+    queryKey: ['batches', 'admin'],
+    queryFn: () => apiClient.listBatches('admin', { page: 1, limit: 100 }),
+  });
+
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const chosenBatchId = targetBatchId || batchesQuery.data?.data[0]?.id;
+    if (!chosenBatchId) {
+      setError('Create or select a target batch first');
+      return;
+    }
     setError(null);
     setAnalysis(null);
     setCommitted(null);
@@ -92,6 +103,7 @@ function MasterTimetableExcelSection() {
     try {
       const fd = new FormData();
       fd.append('file', file);
+      fd.append('batchId', String(chosenBatchId));
       const res = await apiClient.analyzeMasterTimetable(fd);
       setAnalysis(res.data);
     } catch (err) {
@@ -119,8 +131,23 @@ function MasterTimetableExcelSection() {
     <div className="form-grid">
       <Card title="1. Upload Reference Master Timetable Workbook (.xlsx / .csv)">
         <p style={{ color: 'var(--text-muted)', marginTop: 0 }}>
-          Parses the Elite Squad Master Timetable (Common courses Days 1–69, daily 23GN04C Aptitude across Days 1–89, and AI&amp;DS / IT / CSE department tracks Days 70–89) with full learning resources and proctored assessments.
+          Parses the Master Timetable (Common courses, daily Aptitude, and department tracks) per Batch with full learning resources and proctored assessments.
         </p>
+        <div className="filter-group" style={{ marginBottom: 12 }}>
+          <div className="form-field" style={{ minWidth: 240 }}>
+            <label>Target Batch (e.g. 2025, 2026)</label>
+            <select
+              value={targetBatchId || batchesQuery.data?.data[0]?.id || ''}
+              onChange={(e) => setTargetBatchId(e.target.value ? Number(e.target.value) : '')}
+            >
+              {batchesQuery.data?.data.map((b) => (
+                <option key={b.id} value={b.id}>
+                  Batch {b.name} ({b.departmentCode})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
         <input type="file" accept=".xlsx,.xls,.csv" onChange={handleUpload} disabled={busy} />
         {busy && <p style={{ color: 'var(--primary)' }}>Analyzing workbook sheets, course codes, and departments...</p>}
         {error && <p className="error-text">{error}</p>}
@@ -265,10 +292,13 @@ function StudentRosterImportSection({ rolePrefix }: { rolePrefix: 'admin' | 'coo
   const [staged, setStaged] = useState<ExcelStageResponse | null>(null);
   const [sheetName, setSheetName] = useState('');
   const [batchId, setBatchId] = useState<number | ''>('');
+  const [departmentId, setDepartmentId] = useState<number | ''>('');
   const [mapping, setMapping] = useState({
     rollNumber: '',
     email: '',
     fullName: '',
+    departmentCode: '',
+    batchLabel: '',
     phone: '',
   });
   const [preview, setPreview] = useState<ExcelPreviewResponse | null>(null);
@@ -280,6 +310,8 @@ function StudentRosterImportSection({ rolePrefix }: { rolePrefix: 'admin' | 'coo
     queryKey: ['batches', rolePrefix],
     queryFn: () => apiClient.listBatches(rolePrefix, { page: 1, limit: 100 }),
   });
+
+  const selectedBatch = batchesQuery.data?.data.find((b) => b.id === Number(batchId));
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -296,9 +328,11 @@ function StudentRosterImportSection({ rolePrefix }: { rolePrefix: 'admin' | 'coo
       setSheetName(res.data.selectedSheet);
       const lowerHeaders = res.data.headers;
       setMapping({
-        rollNumber: lowerHeaders.find((h) => /roll/i.test(h)) ?? lowerHeaders[0] ?? '',
-        email: lowerHeaders.find((h) => /mail/i.test(h)) ?? lowerHeaders[1] ?? '',
-        fullName: lowerHeaders.find((h) => /name/i.test(h)) ?? lowerHeaders[2] ?? '',
+        rollNumber: lowerHeaders.find((h) => /roll|reg/i.test(h)) ?? '',
+        email: lowerHeaders.find((h) => /mail/i.test(h)) ?? lowerHeaders[0] ?? '',
+        fullName: lowerHeaders.find((h) => /name|student/i.test(h)) ?? '',
+        departmentCode: lowerHeaders.find((h) => /dept|department|branch/i.test(h)) ?? '',
+        batchLabel: lowerHeaders.find((h) => /batch|year/i.test(h)) ?? '',
         phone: lowerHeaders.find((h) => /phone|mobile/i.test(h)) ?? '',
       });
     } catch (err) {
@@ -309,23 +343,27 @@ function StudentRosterImportSection({ rolePrefix }: { rolePrefix: 'admin' | 'coo
   };
 
   const handlePreview = async () => {
-    if (!staged || !batchId) {
-      setError('Select a target batch and complete column mapping');
+    if (!staged || !batchId || !selectedBatch) {
+      setError('Select a target batch and map the email column');
       return;
     }
-    const batch = batchesQuery.data?.data.find((b) => b.id === Number(batchId));
-    if (!batch) return;
+    if (!departmentId && !mapping.departmentCode && (selectedBatch.departments?.length ?? 0) > 1) {
+      setError('Select a department OR map a Department column from Excel');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
       const res = await apiClient.previewStudentExcel(staged.importBatchId, {
         sheetName,
-        departmentId: batch.departmentId,
-        batchId: batch.id,
+        departmentId: departmentId ? Number(departmentId) : null,
+        batchId: selectedBatch.id,
         columnMapping: {
-          rollNumber: mapping.rollNumber,
+          rollNumber: mapping.rollNumber || undefined,
           email: mapping.email,
-          fullName: mapping.fullName,
+          fullName: mapping.fullName || undefined,
+          departmentCode: mapping.departmentCode || undefined,
+          batchLabel: mapping.batchLabel || undefined,
           phone: mapping.phone || undefined,
         },
       });
@@ -355,7 +393,9 @@ function StudentRosterImportSection({ rolePrefix }: { rolePrefix: 'admin' | 'coo
     <div className="form-grid">
       <Card title="1. Upload Student Excel / CSV">
         <p style={{ color: 'var(--text-muted)', marginTop: 0 }}>
-          Generates a unique login email &amp; password for every new student while preserving leading zeros in roll numbers.
+          Generates login credentials (default password: <code>nec@123</code>) and formats usernames like{' '}
+          <code>SUBHASREE G B - CSE 2025</code>. Roll number is auto-extracted from email (e.g.{' '}
+          <code>24104003@nec.edu.in</code>) if no Roll No column is present.
         </p>
         <input type="file" accept=".xlsx,.xls,.csv" onChange={handleFileUpload} disabled={busy} />
         {error && <p className="error-text">{error}</p>}
@@ -375,34 +415,38 @@ function StudentRosterImportSection({ rolePrefix }: { rolePrefix: 'admin' | 'coo
               </select>
             </div>
             <div className="form-field">
-              <label>Target Batch</label>
+              <label>Target Batch *</label>
               <select
                 value={batchId}
-                onChange={(e) => setBatchId(e.target.value ? Number(e.target.value) : '')}
+                onChange={(e) => {
+                  setBatchId(e.target.value ? Number(e.target.value) : '');
+                  setDepartmentId('');
+                }}
               >
                 <option value="">Select Batch...</option>
                 {batchesQuery.data?.data.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.name} ({b.departmentCode})
+                    Batch {b.name} ({b.departmentCode})
                   </option>
                 ))}
               </select>
             </div>
             <div className="form-field">
-              <label>Roll Number Column</label>
+              <label>Default Department (if not in Excel)</label>
               <select
-                value={mapping.rollNumber}
-                onChange={(e) => setMapping({ ...mapping, rollNumber: e.target.value })}
+                value={departmentId}
+                onChange={(e) => setDepartmentId(e.target.value ? Number(e.target.value) : '')}
               >
-                {staged.headers.map((h) => (
-                  <option key={h} value={h}>
-                    {h}
+                <option value="">Auto-detect from Excel Dept Column</option>
+                {(selectedBatch?.departments ?? []).map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.code} — {d.name}
                   </option>
                 ))}
               </select>
             </div>
             <div className="form-field">
-              <label>Email Column</label>
+              <label>Email Column *</label>
               <select
                 value={mapping.email}
                 onChange={(e) => setMapping({ ...mapping, email: e.target.value })}
@@ -415,11 +459,54 @@ function StudentRosterImportSection({ rolePrefix }: { rolePrefix: 'admin' | 'coo
               </select>
             </div>
             <div className="form-field">
-              <label>Full Name Column</label>
+              <label>Student Name Column</label>
               <select
                 value={mapping.fullName}
                 onChange={(e) => setMapping({ ...mapping, fullName: e.target.value })}
               >
+                <option value="">(Derive from Email prefix)</option>
+                {staged.headers.map((h) => (
+                  <option key={h} value={h}>
+                    {h}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="form-field">
+              <label>Department Column</label>
+              <select
+                value={mapping.departmentCode}
+                onChange={(e) => setMapping({ ...mapping, departmentCode: e.target.value })}
+              >
+                <option value="">(Use Default Department)</option>
+                {staged.headers.map((h) => (
+                  <option key={h} value={h}>
+                    {h}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="form-field">
+              <label>Roll / Reg No Column</label>
+              <select
+                value={mapping.rollNumber}
+                onChange={(e) => setMapping({ ...mapping, rollNumber: e.target.value })}
+              >
+                <option value="">(Auto-derive from Email prefix)</option>
+                {staged.headers.map((h) => (
+                  <option key={h} value={h}>
+                    {h}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="form-field">
+              <label>Batch / Admitted Year Column</label>
+              <select
+                value={mapping.batchLabel}
+                onChange={(e) => setMapping({ ...mapping, batchLabel: e.target.value })}
+              >
+                <option value="">(Use Target Batch name)</option>
                 {staged.headers.map((h) => (
                   <option key={h} value={h}>
                     {h}
@@ -473,7 +560,8 @@ function StudentRosterImportSection({ rolePrefix }: { rolePrefix: 'admin' | 'coo
                 <tr>
                   <th>Row #</th>
                   <th>Roll Number</th>
-                  <th>Name</th>
+                  <th>Generated Username</th>
+                  <th>Dept</th>
                   <th>Email</th>
                   <th>Status</th>
                   <th>Errors</th>
@@ -486,7 +574,8 @@ function StudentRosterImportSection({ rolePrefix }: { rolePrefix: 'admin' | 'coo
                     <td>
                       <code>{r.rollNumber}</code>
                     </td>
-                    <td>{r.fullName}</td>
+                    <td>{r.displayUsername ?? r.fullName}</td>
+                    <td>{r.departmentCode ?? '—'}</td>
                     <td>{r.email}</td>
                     <td>
                       <StatusBadge value={r.rowStatus} />

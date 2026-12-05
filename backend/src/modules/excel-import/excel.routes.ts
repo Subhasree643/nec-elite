@@ -112,10 +112,16 @@ excelImportRouter.post(
     if (!req.file) {
       throw new ValidationError('Excel file field "file" is required');
     }
+    const rawBatchId = (req.body as { batchId?: string | number })?.batchId ?? req.query.batchId;
+    const batchId = rawBatchId !== undefined && rawBatchId !== '' ? Number(rawBatchId) : null;
+    if (batchId !== null && (!Number.isInteger(batchId) || batchId <= 0)) {
+      throw new ValidationError('Invalid batchId');
+    }
     const analysis = await analyzeMasterTimetableUpload(
       req.user!,
       req.file.originalname,
       req.file.buffer,
+      batchId,
     );
     res.status(201).json({ success: true, data: analysis });
   }),

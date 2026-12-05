@@ -14,6 +14,7 @@ import type {
   ExcelCommitResponse,
   ExcelPreviewResponse,
   ExcelStageResponse,
+  ForgotPasswordResponseDto,
   HolidayConfigDto,
   IssuedStudentCredentialDto,
   LeaderboardEntryDto,
@@ -208,6 +209,43 @@ export class NecEliteApiClient {
     return this.request<ApiSuccessResponse<AuthUser>>('/api/v1/auth/me');
   }
 
+  changePassword(currentPassword: string, newPassword: string) {
+    return this.request<ApiSuccessResponse<{ changed: boolean }>>('/api/v1/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+  }
+
+  forgotPassword(email: string) {
+    return this.request<ApiSuccessResponse<ForgotPasswordResponseDto>>(
+      '/api/v1/auth/forgot-password',
+      {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+      },
+    );
+  }
+
+  verifyResetCode(email: string, code: string) {
+    return this.request<ApiSuccessResponse<{ valid: boolean }>>(
+      '/api/v1/auth/verify-reset-code',
+      {
+        method: 'POST',
+        body: JSON.stringify({ email, code }),
+      },
+    );
+  }
+
+  resetPasswordWithCode(email: string, code: string, newPassword: string) {
+    return this.request<ApiSuccessResponse<{ reset: boolean }>>(
+      '/api/v1/auth/reset-password',
+      {
+        method: 'POST',
+        body: JSON.stringify({ email, code, newPassword }),
+      },
+    );
+  }
+
   async logout() {
     const refreshToken = this.tokenStore.getRefreshToken
       ? await this.tokenStore.getRefreshToken()
@@ -265,7 +303,8 @@ export class NecEliteApiClient {
   }
 
   createBatch(body: {
-    departmentId: number;
+    departmentId?: number;
+    departmentIds?: number[];
     name: string;
     academicYear: string;
     startDate: string;
@@ -375,12 +414,14 @@ export class NecEliteApiClient {
     importBatchId: number,
     body: {
       sheetName: string;
-      departmentId: number;
+      departmentId?: number | null;
       batchId: number;
       columnMapping: {
-        rollNumber: string;
+        rollNumber?: string;
         email: string;
-        fullName: string;
+        fullName?: string;
+        departmentCode?: string;
+        batchLabel?: string;
         phone?: string;
         password?: string;
       };

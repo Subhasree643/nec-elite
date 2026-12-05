@@ -48,21 +48,64 @@ function buildDeptLookup(dbDepartments: DepartmentDbRow[]) {
   return byNormalized;
 }
 
-async function computeAllocationAnalysis(parsed: ParsedMasterWorkbook) {
+async function computeAllocationAnalysis(parsed: ParsedMasterWorkbook, batchId: number | null) {
   const pool = getPool();
-  const dbDepartments = await queryRows<DepartmentDbRow>(
-    pool,
-    'SELECT id, code, name FROM departments WHERE deleted_at IS NULL',
-  );
+  let batchName: string | null = null;
+  let dbDepartments: DepartmentDbRow[];
+
+  if (batchId) {
+    const batchRows = await queryRows<
+      RowDataPacket & { id: number; name: string; department_id: number | null }
+    >(
+      pool,
+      'SELECT id, name, department_id FROM batches WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+      [batchId],
+    );
+    const targetBatch = batchRows[0];
+    if (!targetBatch) {
+      throw new NotFoundError('Target batch not found');
+    }
+    batchName = targetBatch.name;
+
+    const linkedDepts = await queryRows<DepartmentDbRow>(
+      pool,
+      `SELECT d.id, d.code, d.name
+       FROM departments d
+       WHERE d.deleted_at IS NULL
+         AND (
+           d.id = ?
+           OR EXISTS (SELECT 1 FROM batch_departments bd WHERE bd.batch_id = ? AND bd.department_id = d.id)
+         )`,
+      [targetBatch.department_id ?? 0, batchId],
+    );
+    dbDepartments = linkedDepts.length > 0
+      ? linkedDepts
+      : await queryRows<DepartmentDbRow>(pool, 'SELECT id, code, name FROM departments WHERE deleted_at IS NULL');
+  } else {
+    dbDepartments = await queryRows<DepartmentDbRow>(
+      pool,
+      'SELECT id, code, name FROM departments WHERE deleted_at IS NULL',
+    );
+  }
   const deptLookup = buildDeptLookup(dbDepartments);
 
-  const activeStudents = await queryRows<ActiveStudentRow>(
-    pool,
-    `SELECT s.id AS student_id, s.user_id, s.department_id
-     FROM students s
-     INNER JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.status = 'ACTIVE'
-     WHERE s.deleted_at IS NULL`,
-  );
+  const activeStudents = batchId
+    ? await queryRows<ActiveStudentRow>(
+        pool,
+        `SELECT s.id AS student_id, s.user_id, s.department_id
+         FROM students s
+         INNER JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.status = 'ACTIVE'
+         INNER JOIN student_batch_assignments sba ON sba.student_id = s.id AND sba.is_current = 1
+         WHERE s.deleted_at IS NULL AND sba.batch_id = ?`,
+        [batchId],
+      )
+    : await queryRows<ActiveStudentRow>(
+        pool,
+        `SELECT s.id AS student_id, s.user_id, s.department_id
+         FROM students s
+         INNER JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.status = 'ACTIVE'
+         WHERE s.deleted_at IS NULL`,
+      );
 
   const studentsByDeptId = new Map<number, ActiveStudentRow[]>();
   for (const s of activeStudents) {
@@ -82,7 +125,9 @@ async function computeAllocationAnalysis(parsed: ParsedMasterWorkbook) {
   for (const code of deptCodes) {
     if (!deptLookup.get(code)) {
       extraErrors.push(
-        `Department "${code}" referenced in workbook does not exist in Departments table.`,
+        batchName
+          ? `Department "${code}" referenced in workbook is not linked to Batch "${batchName}".`
+          : `Department "${code}" referenced in workbook does not exist in Departments table.`,
       );
     }
   }
@@ -142,6 +187,7 @@ async function computeAllocationAnalysis(parsed: ParsedMasterWorkbook) {
   );
 
   return {
+    batchName,
     validationErrors: extraErrors,
     departmentBreakdown,
     coursesPreview,
@@ -154,9 +200,10 @@ export async function analyzeMasterTimetableUpload(
   actor: RequestUser,
   fileName: string,
   buffer: Buffer,
+  batchId: number | null = null,
 ): Promise<MasterTimetablePreviewResponse> {
   const parsed = parseMasterTimetableWorkbook(buffer);
-  const analysis = await computeAllocationAnalysis(parsed);
+  const analysis = await computeAllocationAnalysis(parsed, batchId);
 
   const status =
     analysis.validationErrors.length === 0
@@ -167,10 +214,11 @@ export async function analyzeMasterTimetableUpload(
   const res = await executeStatement(
     pool,
     `INSERT INTO master_timetable_imports
-      (uploaded_by_id, file_name, workbook_title, sheets_json, parsed_payload_json, validation_errors_json, status, courses_count, day_entries_count, matched_students_count, allocated_tasks_count)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (uploaded_by_id, batch_id, file_name, workbook_title, sheets_json, parsed_payload_json, validation_errors_json, status, courses_count, day_entries_count, matched_students_count, allocated_tasks_count)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       actor.id,
+      batchId,
       fileName,
       parsed.workbookTitle,
       JSON.stringify(parsed.sheets),
@@ -186,6 +234,8 @@ export async function analyzeMasterTimetableUpload(
 
   return {
     importId: Number(res.insertId),
+    batchId,
+    batchName: analysis.batchName,
     fileName,
     workbookTitle: parsed.workbookTitle,
     status,
@@ -219,11 +269,49 @@ export async function commitMasterTimetableImport(
       throw new ConflictError('This master timetable import has already been committed');
     }
 
+    const batchId = staged.batch_id ? Number(staged.batch_id) : null;
+    let batchName: string | null = null;
     const parsed = JSON.parse(String(staged.parsed_payload_json)) as ParsedMasterWorkbook;
-    const dbDepartments = await queryRows<DepartmentDbRow>(
-      conn,
-      'SELECT id, code, name FROM departments WHERE deleted_at IS NULL FOR SHARE',
-    );
+    let dbDepartments: DepartmentDbRow[];
+
+    if (batchId) {
+      const bRows = await queryRows<
+        RowDataPacket & { id: number; name: string; department_id: number | null }
+      >(
+        conn,
+        'SELECT id, name, department_id FROM batches WHERE id = ? AND deleted_at IS NULL FOR SHARE',
+        [batchId],
+      );
+      const targetBatch = bRows[0];
+      if (!targetBatch) {
+        throw new NotFoundError('Target batch no longer exists');
+      }
+      batchName = targetBatch.name;
+      const linkedDepts = await queryRows<DepartmentDbRow>(
+        conn,
+        `SELECT d.id, d.code, d.name
+         FROM departments d
+         WHERE d.deleted_at IS NULL
+           AND (
+             d.id = ?
+             OR EXISTS (SELECT 1 FROM batch_departments bd WHERE bd.batch_id = ? AND bd.department_id = d.id)
+           )
+         FOR SHARE`,
+        [targetBatch.department_id ?? 0, batchId],
+      );
+      dbDepartments =
+        linkedDepts.length > 0
+          ? linkedDepts
+          : await queryRows<DepartmentDbRow>(
+              conn,
+              'SELECT id, code, name FROM departments WHERE deleted_at IS NULL FOR SHARE',
+            );
+    } else {
+      dbDepartments = await queryRows<DepartmentDbRow>(
+        conn,
+        'SELECT id, code, name FROM departments WHERE deleted_at IS NULL FOR SHARE',
+      );
+    }
     const deptLookup = buildDeptLookup(dbDepartments);
 
     // Re-validate department mappings inside transaction to enforce ACID consistency
@@ -247,7 +335,7 @@ export async function commitMasterTimetableImport(
       throw new ValidationError(`Cannot commit master timetable: ${errs.join('; ')}`);
     }
 
-    // 1. Upsert all courses, aliases, and department applicability mappings
+    // 1. Upsert all courses, aliases, and department applicability mappings (scoped by batchId)
     const courseIdByKey = new Map<string, number>();
     const courseMetaByKey = new Map<string, (typeof parsed.courses)[number]>();
     let coursesUpserted = 0;
@@ -256,10 +344,10 @@ export async function commitMasterTimetableImport(
       await executeStatement(
         conn,
         `INSERT INTO curriculum_courses
-          (canonical_key, primary_code, course_name, department_scope, days_label, duration_label,
+          (batch_id, canonical_key, primary_code, course_name, department_scope, days_label, duration_label,
            is_daily_recurring, daily_start_day, daily_end_day, online_courses, practice_resources,
            company_problems, assessment_details, last_import_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            primary_code = VALUES(primary_code),
            course_name = VALUES(course_name),
@@ -274,6 +362,7 @@ export async function commitMasterTimetableImport(
            assessment_details = VALUES(assessment_details),
            last_import_id = VALUES(last_import_id)`,
         [
+          batchId,
           c.canonicalKey,
           c.primaryCode,
           c.courseName,
@@ -293,8 +382,8 @@ export async function commitMasterTimetableImport(
 
       const idRows = await queryRows<RowDataPacket & { id: number }>(
         conn,
-        'SELECT id FROM curriculum_courses WHERE canonical_key = ? AND department_scope = ? LIMIT 1',
-        [c.canonicalKey, c.departmentScope],
+        'SELECT id FROM curriculum_courses WHERE batch_scope_key = IFNULL(?, 0) AND canonical_key = ? AND department_scope = ? LIMIT 1',
+        [batchId, c.canonicalKey, c.departmentScope],
       );
       const courseId = Number(idRows[0]!.id);
       courseIdByKey.set(c.canonicalKey, courseId);
@@ -329,26 +418,37 @@ export async function commitMasterTimetableImport(
       await executeStatement(
         conn,
         `INSERT INTO curriculum_day_schedules
-          (course_id, department_scope, academic_day_number, course_label, topic_and_activity, import_id)
-         VALUES (?, ?, ?, ?, ?, ?)
+          (batch_id, course_id, department_scope, academic_day_number, course_label, topic_and_activity, import_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            course_label = VALUES(course_label),
            topic_and_activity = VALUES(topic_and_activity),
            import_id = VALUES(import_id)`,
-        [courseId, d.departmentScope, d.academicDayNumber, d.rawCourseLabel, d.topicAndActivity, importId],
+        [batchId, courseId, d.departmentScope, d.academicDayNumber, d.rawCourseLabel, d.topicAndActivity, importId],
       );
       dayEntriesUpserted++;
     }
 
-    // 3. Allocate tasks dynamically per department to eligible active students
-    const activeStudents = await queryRows<ActiveStudentRow>(
-      conn,
-      `SELECT s.id AS student_id, s.user_id, s.department_id
-       FROM students s
-       INNER JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.status = 'ACTIVE'
-       WHERE s.deleted_at IS NULL
-       FOR SHARE`,
-    );
+    // 3. Allocate tasks dynamically per department to eligible active students (scoped to batch if provided)
+    const activeStudents = batchId
+      ? await queryRows<ActiveStudentRow>(
+          conn,
+          `SELECT s.id AS student_id, s.user_id, s.department_id
+           FROM students s
+           INNER JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.status = 'ACTIVE'
+           INNER JOIN student_batch_assignments sba ON sba.student_id = s.id AND sba.is_current = 1
+           WHERE s.deleted_at IS NULL AND sba.batch_id = ?
+           FOR SHARE`,
+          [batchId],
+        )
+      : await queryRows<ActiveStudentRow>(
+          conn,
+          `SELECT s.id AS student_id, s.user_id, s.department_id
+           FROM students s
+           INNER JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.status = 'ACTIVE'
+           WHERE s.deleted_at IS NULL
+           FOR SHARE`,
+        );
 
     const studentsByDeptId = new Map<number, ActiveStudentRow[]>();
     for (const s of activeStudents) {
@@ -461,8 +561,9 @@ export async function commitMasterTimetableImport(
     if (allocatedStudentUserIds.size > 0) {
       const notifRes = await executeStatement(
         conn,
-        'INSERT INTO notifications (batch_id, title, message, category, created_by_id) VALUES (NULL, ?, ?, ?, ?)',
+        'INSERT INTO notifications (batch_id, title, message, category, created_by_id) VALUES (?, ?, ?, ?, ?)',
         [
+          batchId,
           'Department-Wise Study Plan Allocated',
           `Your ${parsed.workbookTitle ?? 'Master Timetable'} day-wise study schedule and resources are now ready.`,
           'MASTER_TIMETABLE',
@@ -527,6 +628,8 @@ export async function commitMasterTimetableImport(
 
     return {
       importId,
+      batchId,
+      batchName,
       status: EXCEL_IMPORT_STATUS.COMMITTED,
       coursesUpserted,
       dayEntriesUpserted,

@@ -21,9 +21,9 @@ interface DepartmentRow extends RowDataPacket {
 
 interface BatchRow extends RowDataPacket {
   id: number;
-  department_id: number;
-  department_code: string;
-  department_name: string;
+  department_id: number | null;
+  department_code: string | null;
+  department_name: string | null;
   name: string;
   academic_year: string;
   start_date: Date | string;
@@ -35,6 +35,13 @@ interface BatchRow extends RowDataPacket {
   coordinator_count: number;
   version: number;
   created_at: Date;
+}
+
+interface BatchDeptRow extends RowDataPacket {
+  batch_id: number;
+  department_id: number;
+  code: string;
+  name: string;
 }
 
 interface CoordinatorRow extends RowDataPacket {
@@ -144,17 +151,26 @@ export async function listBatches(user: RequestUser, rawQuery: unknown) {
     values.push(...user.assignedBatchIds);
   }
   if (params.departmentId) {
-    conditions.push('b.department_id = ?');
-    values.push(params.departmentId);
+    conditions.push(
+      '(b.department_id = ? OR EXISTS (SELECT 1 FROM batch_departments bd WHERE bd.batch_id = b.id AND bd.department_id = ?))',
+    );
+    values.push(params.departmentId, params.departmentId);
   }
   if (params.status) {
     conditions.push('b.status = ?');
     values.push(params.status);
   }
   if (params.search) {
-    conditions.push('(b.name LIKE ? OR b.academic_year LIKE ? OR d.code LIKE ?)');
+    conditions.push(
+      `(b.name LIKE ? OR b.academic_year LIKE ? OR d.code LIKE ?
+        OR EXISTS (
+          SELECT 1 FROM batch_departments bd
+          INNER JOIN departments d2 ON d2.id = bd.department_id
+          WHERE bd.batch_id = b.id AND d2.code LIKE ?
+        ))`,
+    );
     const like = escapeLikePattern(params.search);
-    values.push(like, like, like);
+    values.push(like, like, like, like);
   }
   if (params.fromDate) {
     conditions.push('b.start_date >= ?');
@@ -170,7 +186,7 @@ export async function listBatches(user: RequestUser, rawQuery: unknown) {
     pool,
     `SELECT COUNT(*) AS total
      FROM batches b
-     INNER JOIN departments d ON d.id = b.department_id
+     LEFT JOIN departments d ON d.id = b.department_id
      WHERE ${where}`,
     values,
   );
@@ -184,23 +200,70 @@ export async function listBatches(user: RequestUser, rawQuery: unknown) {
             (SELECT COUNT(*) FROM student_batch_assignments sba WHERE sba.batch_id = b.id AND sba.is_current = 1) AS student_count,
             (SELECT COUNT(*) FROM batch_coordinators bc WHERE bc.batch_id = b.id) AS coordinator_count
      FROM batches b
-     INNER JOIN departments d ON d.id = b.department_id
+     LEFT JOIN departments d ON d.id = b.department_id
      WHERE ${where}
      ORDER BY ${params.sortColumn} ${params.sortOrder}, b.id DESC
      LIMIT ? OFFSET ?`,
     [...values, params.limit, params.offset],
   );
 
-  const data: BatchDto[] = rows.map(mapBatchRow);
+  const deptsByBatchId = await loadBatchDepartmentsMap(
+    pool,
+    rows.map((r) => Number(r.id)),
+  );
+  const data: BatchDto[] = rows.map((r) => mapBatchRow(r, deptsByBatchId.get(Number(r.id))));
   return { data, pagination: buildPaginationMeta(params.page, params.limit, totalRecords) };
 }
 
-function mapBatchRow(r: BatchRow): BatchDto {
+async function loadBatchDepartmentsMap(
+  executor: Parameters<typeof queryRows>[0],
+  batchIds: number[],
+): Promise<Map<number, Array<{ id: number; code: string; name: string }>>> {
+  const map = new Map<number, Array<{ id: number; code: string; name: string }>>();
+  if (batchIds.length === 0) return map;
+
+  const placeholders = batchIds.map(() => '?').join(',');
+  const rows = await queryRows<BatchDeptRow>(
+    executor,
+    `SELECT bd.batch_id, d.id AS department_id, d.code, d.name
+     FROM batch_departments bd
+     INNER JOIN departments d ON d.id = bd.department_id AND d.deleted_at IS NULL
+     WHERE bd.batch_id IN (${placeholders})
+     ORDER BY d.id ASC`,
+    batchIds,
+  );
+
+  for (const r of rows) {
+    const list = map.get(Number(r.batch_id)) ?? [];
+    list.push({ id: Number(r.department_id), code: r.code, name: r.name });
+    map.set(Number(r.batch_id), list);
+  }
+  return map;
+}
+
+function mapBatchRow(
+  r: BatchRow,
+  linkedDepartments?: Array<{ id: number; code: string; name: string }>,
+): BatchDto {
+  const departments =
+    linkedDepartments && linkedDepartments.length > 0
+      ? linkedDepartments
+      : r.department_id && r.department_code
+        ? [{ id: Number(r.department_id), code: r.department_code, name: r.department_name ?? '' }]
+        : [];
+
   return {
     id: Number(r.id),
-    departmentId: Number(r.department_id),
-    departmentCode: r.department_code,
-    departmentName: r.department_name,
+    departmentId: departments[0]?.id ?? (r.department_id ? Number(r.department_id) : null),
+    departmentCode:
+      departments.length > 0
+        ? departments.map((d) => d.code).join(', ')
+        : (r.department_code ?? 'MULTI'),
+    departmentName:
+      departments.length > 0
+        ? departments.map((d) => d.name).join(', ')
+        : (r.department_name ?? ''),
+    departments,
     name: r.name,
     academicYear: r.academic_year,
     startDate:
@@ -223,7 +286,8 @@ function mapBatchRow(r: BatchRow): BatchDto {
 export async function createBatch(
   actor: RequestUser,
   body: {
-    departmentId: number;
+    departmentId?: number;
+    departmentIds?: number[];
     name: string;
     academicYear: string;
     startDate: string;
@@ -232,37 +296,55 @@ export async function createBatch(
   },
   ipAddress: string | null,
 ): Promise<BatchDto> {
+  const deptIds = Array.from(
+    new Set([
+      ...(body.departmentIds ?? []),
+      ...(body.departmentId ? [body.departmentId] : []),
+    ]),
+  );
+
   return withTransaction(async (conn) => {
-    const deptRows = await queryRows<RowDataPacket>(
+    const placeholders = deptIds.map(() => '?').join(',');
+    const deptRows = await queryRows<RowDataPacket & { id: number }>(
       conn,
-      'SELECT id FROM departments WHERE id = ? AND deleted_at IS NULL',
-      [body.departmentId],
+      `SELECT id FROM departments WHERE id IN (${placeholders}) AND deleted_at IS NULL`,
+      deptIds,
     );
-    if (deptRows.length === 0) {
-      throw new NotFoundError('Department not found');
+    if (deptRows.length !== deptIds.length) {
+      throw new NotFoundError('One or more selected departments were not found');
     }
 
+    const primaryDeptId = deptIds[0] ?? null;
     const res = await executeStatement(
       conn,
       `INSERT INTO batches (department_id, name, academic_year, start_date, end_date, status)
        VALUES (?, ?, ?, ?, ?, ?)`,
       [
-        body.departmentId,
-        body.name,
-        body.academicYear,
+        primaryDeptId,
+        body.name.trim(),
+        body.academicYear.trim(),
         body.startDate,
         body.endDate ?? null,
         body.status,
       ],
     );
     const id = Number(res.insertId);
+
+    for (const dId of deptIds) {
+      await executeStatement(
+        conn,
+        'INSERT IGNORE INTO batch_departments (batch_id, department_id) VALUES (?, ?)',
+        [id, dId],
+      );
+    }
+
     await recordAuditLog(conn, {
       actorId: actor.id,
       actorRole: actor.role,
       action: 'BATCH_CREATED',
       entityType: 'BATCH',
       entityId: id,
-      details: body,
+      details: { ...body, departmentIds: deptIds },
       ipAddress,
     });
 
@@ -271,11 +353,12 @@ export async function createBatch(
       `SELECT b.*, d.code AS department_code, d.name AS department_name,
               0 AS student_count, 0 AS coordinator_count
        FROM batches b
-       INNER JOIN departments d ON d.id = b.department_id
+       LEFT JOIN departments d ON d.id = b.department_id
        WHERE b.id = ?`,
       [id],
     );
-    return mapBatchRow(rows[0]!);
+    const deptsMap = await loadBatchDepartmentsMap(conn, [id]);
+    return mapBatchRow(rows[0]!, deptsMap.get(id));
   });
 }
 
@@ -284,10 +367,13 @@ export async function updateBatch(
   batchId: number,
   body: {
     name?: string;
+    academicYear?: string;
+    startDate?: string;
     status?: string;
     endDate?: string | null;
     currentAcademicDay?: number;
     allowFutureTasks?: boolean;
+    departmentIds?: number[];
     version: number;
   },
   ipAddress: string | null,
@@ -306,7 +392,15 @@ export async function updateBatch(
     const params: unknown[] = [];
     if (body.name !== undefined) {
       updates.push('name = ?');
-      params.push(body.name);
+      params.push(body.name.trim());
+    }
+    if (body.academicYear !== undefined) {
+      updates.push('academic_year = ?');
+      params.push(body.academicYear.trim());
+    }
+    if (body.startDate !== undefined) {
+      updates.push('start_date = ?');
+      params.push(body.startDate);
     }
     if (body.status !== undefined) {
       updates.push('status = ?');
@@ -325,6 +419,23 @@ export async function updateBatch(
       params.push(body.allowFutureTasks ? 1 : 0);
     }
 
+    const uniqueDeptIds = body.departmentIds
+      ? Array.from(new Set(body.departmentIds))
+      : undefined;
+    if (uniqueDeptIds && uniqueDeptIds.length > 0) {
+      const placeholders = uniqueDeptIds.map(() => '?').join(',');
+      const validDepts = await queryRows<RowDataPacket>(
+        conn,
+        `SELECT id FROM departments WHERE id IN (${placeholders}) AND deleted_at IS NULL`,
+        uniqueDeptIds,
+      );
+      if (validDepts.length !== uniqueDeptIds.length) {
+        throw new NotFoundError('One or more selected departments were not found');
+      }
+      updates.push('department_id = ?');
+      params.push(uniqueDeptIds[0]);
+    }
+
     const res = await executeStatement(
       conn,
       `UPDATE batches SET ${updates.join(', ')} WHERE id = ? AND version = ? AND deleted_at IS NULL`,
@@ -332,6 +443,17 @@ export async function updateBatch(
     );
     if (res.affectedRows === 0) {
       throw new VersionConflictError('Batch was modified by another user');
+    }
+
+    if (uniqueDeptIds && uniqueDeptIds.length > 0) {
+      await executeStatement(conn, 'DELETE FROM batch_departments WHERE batch_id = ?', [batchId]);
+      for (const dId of uniqueDeptIds) {
+        await executeStatement(
+          conn,
+          'INSERT IGNORE INTO batch_departments (batch_id, department_id) VALUES (?, ?)',
+          [batchId, dId],
+        );
+      }
     }
 
     await recordAuditLog(conn, {
@@ -350,11 +472,12 @@ export async function updateBatch(
               (SELECT COUNT(*) FROM student_batch_assignments sba WHERE sba.batch_id = b.id AND sba.is_current = 1) AS student_count,
               (SELECT COUNT(*) FROM batch_coordinators bc WHERE bc.batch_id = b.id) AS coordinator_count
        FROM batches b
-       INNER JOIN departments d ON d.id = b.department_id
+       LEFT JOIN departments d ON d.id = b.department_id
        WHERE b.id = ?`,
       [batchId],
     );
-    return mapBatchRow(rows[0]!);
+    const deptsMap = await loadBatchDepartmentsMap(conn, [batchId]);
+    return mapBatchRow(rows[0]!, deptsMap.get(batchId));
   });
 }
 

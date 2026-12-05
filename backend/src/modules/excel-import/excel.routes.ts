@@ -13,6 +13,7 @@ import {
 import {
   analyzeMasterTimetableUpload,
   commitMasterTimetableImport,
+  uploadAndGenerateMasterTimetable,
 } from '../study-plan/master-timetable.service';
 
 const upload = multer({
@@ -103,10 +104,9 @@ excelImportRouter.post(
   }),
 );
 
-// Department-Wise Master Timetable Workbook (Admin Only)
+// Department-Wise Master Timetable Workbook (Admin or assigned Batch Coordinator)
 excelImportRouter.post(
   '/master-timetable/analyze',
-  authorizeRoles(ROLES.ADMIN),
   upload.single('file'),
   asyncHandler(async (req, res) => {
     if (!req.file) {
@@ -128,8 +128,30 @@ excelImportRouter.post(
 );
 
 excelImportRouter.post(
+  '/master-timetable/upload-and-generate',
+  upload.single('file'),
+  asyncHandler(async (req, res) => {
+    if (!req.file) {
+      throw new ValidationError('Excel file field "file" is required');
+    }
+    const rawBatchId = (req.body as { batchId?: string | number })?.batchId ?? req.query.batchId;
+    const batchId = rawBatchId !== undefined && rawBatchId !== '' ? Number(rawBatchId) : null;
+    if (batchId !== null && (!Number.isInteger(batchId) || batchId <= 0)) {
+      throw new ValidationError('Invalid batchId');
+    }
+    const data = await uploadAndGenerateMasterTimetable(
+      req.user!,
+      req.file.originalname,
+      req.file.buffer,
+      batchId,
+      req.ip ?? null,
+    );
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+excelImportRouter.post(
   '/master-timetable/:importId/commit',
-  authorizeRoles(ROLES.ADMIN),
   asyncHandler(async (req, res) => {
     const importId = Number(req.params.importId);
     const result = await commitMasterTimetableImport(req.user!, importId, req.ip ?? null);

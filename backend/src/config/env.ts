@@ -47,6 +47,7 @@ const envSchema = z.object({
   SMTP_FROM: z.string().default('NEC Elite Platform <no-reply@nec.edu.in>'),
   SEED_ADMIN_EMAIL: z.string().email().default('admin@nec.edu.in'),
   SEED_ADMIN_PASSWORD: z.string().min(8).default('Admin@123456'),
+  TEST_STUDENT_INITIAL_PASSWORD: z.string().min(6).optional(),
 });
 
 export const env = envSchema.parse(process.env);

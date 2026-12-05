@@ -3,7 +3,9 @@ import { RowDataPacket } from 'mysql2/promise';
 import { ROLES } from '@nec-elite/constants';
 import {
   studentSelfProfileUpdateSchema,
+  submitAssessmentSchema,
   submitCodeSchema,
+  submitContestMcqSchema,
   updateStudyTaskStatusSchema,
 } from '@nec-elite/validation';
 import { executeStatement, getPool, queryRows, withTransaction } from '../../db/pool';
@@ -14,7 +16,22 @@ import {
   getAiPracticeRecommendations,
   getStudentAnalytics,
 } from '../analytics/analytics.service';
-import { getStudentContestDetail, listContests } from '../contests/contests.service';
+import {
+  getStudentAssessmentDetail,
+  listStudentAssessments,
+  submitStudentAssessment,
+} from '../assessments/assessments.service';
+import {
+  getStudentContestDetail,
+  listContests,
+  submitContestMcqs,
+} from '../contests/contests.service';
+import {
+  getStudentCollegeSchedule,
+  getStudentHomeStudyPlan,
+  toggleCollegeTaskProgress,
+  toggleHomeStudyTaskProgress,
+} from '../study-plan/student-schedules.service';
 import {
   getStudentRoadmapControl,
   listStudentStudyPlan,
@@ -142,6 +159,78 @@ studentRouter.post(
   asyncHandler(async (req, res) => {
     const data = await completeStudentActivity(req.user!, Number(req.params.activityId));
     res.json({ success: true, data });
+  }),
+);
+
+// Automated In-College Schedule (9:15 AM - 5:15 PM, Lunch 12:50 - 1:50)
+studentRouter.get(
+  '/college-schedule',
+  asyncHandler(async (req, res) => {
+    const data = await getStudentCollegeSchedule(req.user!, req.query);
+    res.json({ success: true, data });
+  }),
+);
+
+studentRouter.patch(
+  '/college-schedule/:itemId/status',
+  asyncHandler(async (req, res) => {
+    const status = (req.body as { status?: string }).status === 'COMPLETED' ? 'COMPLETED' : 'PENDING';
+    const data = await toggleCollegeTaskProgress(req.user!, Number(req.params.itemId), status);
+    res.json({ success: true, data });
+  }),
+);
+
+// Automated 5-6 Hour Home Study Plan
+studentRouter.get(
+  '/home-study-plan',
+  asyncHandler(async (req, res) => {
+    const data = await getStudentHomeStudyPlan(req.user!, req.query);
+    res.json({ success: true, data });
+  }),
+);
+
+studentRouter.patch(
+  '/home-study-plan/tasks/:taskId/status',
+  asyncHandler(async (req, res) => {
+    const status = (req.body as { status?: string }).status === 'COMPLETED' ? 'COMPLETED' : 'PENDING';
+    const data = await toggleHomeStudyTaskProgress(req.user!, Number(req.params.taskId), status);
+    res.json({ success: true, data });
+  }),
+);
+
+// In-App Course Assessments, Saturday Aptitude Tests & Monthly Aptitude Mocks
+studentRouter.get(
+  '/assessments',
+  asyncHandler(async (req, res) => {
+    const data = await listStudentAssessments(req.user!, req.query);
+    res.json({ success: true, data });
+  }),
+);
+
+studentRouter.get(
+  '/assessments/:assessmentId',
+  asyncHandler(async (req, res) => {
+    const data = await getStudentAssessmentDetail(req.user!, Number(req.params.assessmentId));
+    res.json({ success: true, data });
+  }),
+);
+
+studentRouter.post(
+  '/assessments/:assessmentId/submit',
+  validateBody(submitAssessmentSchema),
+  asyncHandler(async (req, res) => {
+    const data = await submitStudentAssessment(req.user!, Number(req.params.assessmentId), req.body);
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+studentRouter.post(
+  '/contests/:contestId/mcqs/submit',
+  validateBody(submitContestMcqSchema),
+  asyncHandler(async (req, res) => {
+    const { answers } = req.body as { answers: Record<string, number> };
+    const data = await submitContestMcqs(req.user!, Number(req.params.contestId), answers);
+    res.status(201).json({ success: true, data });
   }),
 );
 

@@ -369,9 +369,11 @@ export async function getContestLeaderboard(
 ) {
   const params = parsePaginationParams(rawQuery, { id: 's.id' }, 'id');
   const pool = getPool();
-  const contestRows = await queryRows<RowDataPacket & { batch_id: number }>(
+  const contestRows = await queryRows<
+    RowDataPacket & { id: number; batch_id: number; leaderboard_publish_at: Date | null }
+  >(
     pool,
-    'SELECT id, batch_id FROM contests WHERE id = ? AND deleted_at IS NULL',
+    'SELECT id, batch_id, leaderboard_publish_at FROM contests WHERE id = ? AND deleted_at IS NULL',
     [contestId],
   );
   const contest = contestRows[0];
@@ -382,34 +384,78 @@ export async function getContestLeaderboard(
     throw new ForbiddenError('Cannot view leaderboard for another batch');
   }
 
+  const publishAtIso = contest.leaderboard_publish_at
+    ? new Date(contest.leaderboard_publish_at).toISOString()
+    : null;
+  const isPublished =
+    !contest.leaderboard_publish_at ||
+    Date.now() >= new Date(contest.leaderboard_publish_at).getTime();
+
+  // Section 10 rule: For Sunday auto-generated contests, students see leaderboard on Monday (next day).
+  if (user.role === 'STUDENT' && !isPublished) {
+    return {
+      data: [],
+      pagination: buildPaginationMeta(params.page, params.limit, 0),
+      meta: {
+        leaderboardPublishAt: publishAtIso,
+        isPublished: false,
+        message: 'Leaderboard will be published on Monday (next day after the Sunday contest).',
+      },
+    };
+  }
+
   const countRows = await queryRows<RowDataPacket & { total: number }>(
     pool,
-    `SELECT COUNT(DISTINCT student_id) AS total FROM submissions WHERE contest_id = ?`,
-    [contestId],
+    `SELECT COUNT(DISTINCT student_id) AS total
+     FROM (
+       SELECT student_id FROM submissions WHERE contest_id = ?
+       UNION
+       SELECT student_id FROM contest_mcq_submissions WHERE contest_id = ?
+     ) participants`,
+    [contestId, contestId],
   );
   const totalRecords = Number(countRows[0]?.total ?? 0);
 
   const rows = await queryRows<RowDataPacket>(
     pool,
-    `SELECT best.student_id, s.roll_number, u.full_name,
-            SUM(best.best_score) AS total_score,
-            SUM(best.is_solved) AS solved_count,
-            SUM(COALESCE(best.best_time, 0)) AS total_time_ms
+    `SELECT p.student_id, s.roll_number, u.full_name, d.code AS department_code,
+            COALESCE(coding.coding_score, 0) AS coding_score,
+            COALESCE(coding.solved_count, 0) AS solved_count,
+            COALESCE(coding.total_time_ms, 0) AS total_time_ms,
+            COALESCE(cms.mcq_score, 0) AS mcq_score,
+            (COALESCE(coding.coding_score, 0) + COALESCE(cms.mcq_score, 0)) AS total_score,
+            CASE
+              WHEN COALESCE(coding.solved_count, 0) > 0 AND cms.id IS NOT NULL THEN 'COMPLETED'
+              ELSE 'IN_PROGRESS'
+            END AS completion_status
      FROM (
-       SELECT student_id, question_id,
-              MAX(score) AS best_score,
-              MAX(CASE WHEN verdict = 'ACCEPTED' THEN 1 ELSE 0 END) AS is_solved,
-              MIN(execution_time_ms) AS best_time
-       FROM submissions
-       WHERE contest_id = ?
-       GROUP BY student_id, question_id
-     ) best
-     INNER JOIN students s ON s.id = best.student_id
+       SELECT student_id FROM submissions WHERE contest_id = ?
+       UNION
+       SELECT student_id FROM contest_mcq_submissions WHERE contest_id = ?
+     ) p
+     INNER JOIN students s ON s.id = p.student_id
      INNER JOIN users u ON u.id = s.user_id
-     GROUP BY best.student_id, s.roll_number, u.full_name
-     ORDER BY total_score DESC, solved_count DESC, total_time_ms ASC, best.student_id ASC
+     INNER JOIN departments d ON d.id = s.department_id
+     LEFT JOIN (
+       SELECT student_id,
+              SUM(best_score) AS coding_score,
+              SUM(is_solved) AS solved_count,
+              SUM(COALESCE(best_time, 0)) AS total_time_ms
+       FROM (
+         SELECT student_id, question_id,
+                MAX(score) AS best_score,
+                MAX(CASE WHEN verdict = 'ACCEPTED' THEN 1 ELSE 0 END) AS is_solved,
+                MIN(execution_time_ms) AS best_time
+         FROM submissions
+         WHERE contest_id = ?
+         GROUP BY student_id, question_id
+       ) best
+       GROUP BY student_id
+     ) coding ON coding.student_id = p.student_id
+     LEFT JOIN contest_mcq_submissions cms ON cms.contest_id = ? AND cms.student_id = p.student_id
+     ORDER BY total_score DESC, solved_count DESC, total_time_ms ASC, p.student_id ASC
      LIMIT ? OFFSET ?`,
-    [contestId, params.limit, params.offset],
+    [contestId, contestId, contestId, contestId, params.limit, params.offset],
   );
 
   const data: LeaderboardEntryDto[] = rows.map((r, idx) => ({
@@ -417,10 +463,21 @@ export async function getContestLeaderboard(
     studentId: Number(r.student_id),
     rollNumber: String(r.roll_number),
     fullName: String(r.full_name),
+    departmentCode: String(r.department_code),
+    codingScore: Number(r.coding_score ?? 0),
+    mcqScore: Number(r.mcq_score ?? 0),
     totalScore: Number(r.total_score ?? 0),
     solvedCount: Number(r.solved_count ?? 0),
     totalTimeMs: Number(r.total_time_ms ?? 0),
+    completionStatus: String(r.completion_status ?? 'IN_PROGRESS'),
   }));
 
-  return { data, pagination: buildPaginationMeta(params.page, params.limit, totalRecords) };
+  return {
+    data,
+    pagination: buildPaginationMeta(params.page, params.limit, totalRecords),
+    meta: {
+      leaderboardPublishAt: publishAtIso,
+      isPublished,
+    },
+  };
 }

@@ -29,9 +29,7 @@ async function buildExcelFormData(asset: DocumentPicker.DocumentPickerAsset): Pr
 }
 
 export function ExcelImportScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordinator' }) {
-  const [mode, setMode] = useState<'students' | 'masterTimetable' | 'studyPlan'>(
-    rolePrefix === 'admin' ? 'masterTimetable' : 'students',
-  );
+  const [mode, setMode] = useState<'students' | 'masterTimetable' | 'studyPlan'>('masterTimetable');
   const [staged, setStaged] = useState<ExcelStageResponse | null>(null);
   const [preview, setPreview] = useState<ExcelPreviewResponse | null>(null);
   const [committed, setCommitted] = useState<ExcelCommitResponse | null>(null);
@@ -83,8 +81,9 @@ export function ExcelImportScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coord
         if (chosenBatchId) {
           fd.append('batchId', String(chosenBatchId));
         }
-        const res = await mobileApiClient.analyzeMasterTimetable(fd);
-        setMasterAnalysis(res.data);
+        const res = await mobileApiClient.uploadAndGenerateMasterTimetable(fd);
+        setMasterAnalysis(res.data.preview);
+        setMasterCommitted(res.data);
       } else {
         const res =
           mode === 'students'
@@ -175,16 +174,14 @@ export function ExcelImportScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coord
     <ScreenScroll>
       <MobileCard title="Excel Import Mode">
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-          {rolePrefix === 'admin' && (
-            <PrimaryButton
-              label="Master Timetable"
-              variant={mode === 'masterTimetable' ? 'primary' : 'secondary'}
-              onPress={() => {
-                setMode('masterTimetable');
-                resetAll();
-              }}
-            />
-          )}
+          <PrimaryButton
+            label="Master Timetable"
+            variant={mode === 'masterTimetable' ? 'primary' : 'secondary'}
+            onPress={() => {
+              setMode('masterTimetable');
+              resetAll();
+            }}
+          />
           <PrimaryButton
             label="Students"
             variant={mode === 'students' ? 'primary' : 'secondary'}
@@ -279,10 +276,19 @@ export function ExcelImportScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coord
       )}
 
       {masterCommitted && (
-        <MobileCard title="Master Timetable Committed">
+        <MobileCard title="Automated Batch Schedule Generated">
           <Text>
             Allocated {masterCommitted.allocatedTasksCount} tasks across{' '}
-            {masterCommitted.matchedStudentsCount} students.
+            {masterCommitted.matchedStudentsCount} students •{' '}
+            {masterCommitted.resourcesExtracted ?? 0} verified links •{' '}
+            {masterCommitted.collegeItemsCreated ?? 0} college slots •{' '}
+            {masterCommitted.homeStudyPlansCreated ?? 0} home plans •{' '}
+            {masterCommitted.assessmentsScheduled ?? 0} assessments •{' '}
+            {masterCommitted.weeklyContestsGenerated ?? 0} Sunday contests • Status:{' '}
+            {masterCommitted.scheduleApprovalStatus ?? 'PENDING_APPROVAL'}
+            {(masterCommitted.studentsImportedPending ?? 0) > 0
+              ? ` • ${masterCommitted.studentsImportedPending} pending students imported`
+              : ''}.
           </Text>
         </MobileCard>
       )}

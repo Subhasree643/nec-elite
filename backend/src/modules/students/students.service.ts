@@ -15,6 +15,7 @@ import {
   parsePaginationParams,
 } from '../../utils/pagination';
 import { recordAuditLog } from '../audit/audit.service';
+import { sendStudentActivationEmail } from '../auth/mailer.service';
 import {
   allocateExistingCurriculumToStudentInTx,
   formatStudentDisplayName,
@@ -31,7 +32,8 @@ interface StudentRow extends RowDataPacket {
   department_code: string;
   batch_id: number | null;
   batch_name: string | null;
-  status: 'ACTIVE' | 'INACTIVE' | 'LOCKED';
+  status: 'PENDING_APPROVAL' | 'ACTIVE' | 'INACTIVE' | 'LOCKED';
+  is_test_account: number;
   version: number;
   created_at: Date;
 }
@@ -49,6 +51,7 @@ function mapStudentRow(r: StudentRow): StudentDto {
     batchId: r.batch_id ? Number(r.batch_id) : null,
     batchName: r.batch_name ?? null,
     status: r.status,
+    isTestAccount: Boolean(r.is_test_account),
     version: Number(r.version),
     createdAt: new Date(r.created_at).toISOString(),
   };
@@ -122,7 +125,7 @@ export async function listStudents(user: RequestUser, rawQuery: unknown) {
     pool,
     `SELECT s.id, s.user_id, s.roll_number, u.email, u.full_name, s.phone,
             s.department_id, d.code AS department_code,
-            sba.batch_id, b.name AS batch_name, u.status, s.version, s.created_at
+            sba.batch_id, b.name AS batch_name, u.status, u.is_test_account, s.version, s.created_at
      FROM students s
      INNER JOIN users u ON u.id = s.user_id
      INNER JOIN departments d ON d.id = s.department_id
@@ -239,7 +242,7 @@ export async function createStudentWithBatch(
       conn,
       `SELECT s.id, s.user_id, s.roll_number, u.email, u.full_name, s.phone,
               s.department_id, d.code AS department_code,
-              sba.batch_id, b.name AS batch_name, u.status, s.version, s.created_at
+              sba.batch_id, b.name AS batch_name, u.status, u.is_test_account, s.version, s.created_at
        FROM students s
        INNER JOIN users u ON u.id = s.user_id
        INNER JOIN departments d ON d.id = s.department_id
@@ -332,7 +335,7 @@ export async function updateStudent(
     fullName?: string;
     phone?: string | null;
     batchId?: number;
-    status?: 'ACTIVE' | 'INACTIVE' | 'LOCKED';
+    status?: 'PENDING_APPROVAL' | 'ACTIVE' | 'INACTIVE' | 'LOCKED';
     version: number;
   },
   ipAddress: string | null,
@@ -408,7 +411,7 @@ export async function updateStudent(
       conn,
       `SELECT s.id, s.user_id, s.roll_number, u.email, u.full_name, s.phone,
               s.department_id, d.code AS department_code,
-              sba.batch_id, b.name AS batch_name, u.status, s.version, s.created_at
+              sba.batch_id, b.name AS batch_name, u.status, u.is_test_account, s.version, s.created_at
        FROM students s
        INNER JOIN users u ON u.id = s.user_id
        INNER JOIN departments d ON d.id = s.department_id
@@ -418,6 +421,126 @@ export async function updateStudent(
       [studentId],
     );
     return mapStudentRow(rows[0]!);
+  });
+}
+
+export async function approvePendingStudents(
+  actor: RequestUser,
+  body: { batchId?: number; studentIds?: number[] },
+  ipAddress: string | null,
+): Promise<{ activatedCount: number }> {
+  if (body.batchId) {
+    assertBatchScope(actor, body.batchId);
+  }
+
+  return withTransaction(async (conn) => {
+    const conditions = [
+      "u.role = 'STUDENT'",
+      "u.status = 'PENDING_APPROVAL'",
+      's.deleted_at IS NULL',
+      'u.deleted_at IS NULL',
+    ];
+    const values: unknown[] = [];
+
+    if (actor.role === ROLES.COORDINATOR) {
+      if (actor.assignedBatchIds.length === 0) {
+        return { activatedCount: 0 };
+      }
+      const ph = actor.assignedBatchIds.map(() => '?').join(',');
+      conditions.push(`sba.batch_id IN (${ph})`);
+      values.push(...actor.assignedBatchIds);
+    }
+    if (body.batchId) {
+      conditions.push('sba.batch_id = ?');
+      values.push(body.batchId);
+    }
+    if (body.studentIds && body.studentIds.length > 0) {
+      const ph = body.studentIds.map(() => '?').join(',');
+      conditions.push(`s.id IN (${ph})`);
+      values.push(...body.studentIds);
+    }
+
+    const pendingRows = await queryRows<
+      RowDataPacket & {
+        student_id: number;
+        user_id: number;
+        email: string;
+        full_name: string;
+        roll_number: string;
+        batch_id: number | null;
+        batch_name: string | null;
+        department_code: string;
+      }
+    >(
+      conn,
+      `SELECT s.id AS student_id, u.id AS user_id, u.email, u.full_name, s.roll_number,
+              sba.batch_id, b.name AS batch_name, d.code AS department_code
+       FROM students s
+       INNER JOIN users u ON u.id = s.user_id
+       INNER JOIN departments d ON d.id = s.department_id
+       LEFT JOIN student_batch_assignments sba ON sba.student_id = s.id AND sba.is_current = 1
+       LEFT JOIN batches b ON b.id = sba.batch_id
+       WHERE ${conditions.join(' AND ')}
+       FOR UPDATE`,
+      values,
+    );
+
+    if (pendingRows.length === 0) {
+      return { activatedCount: 0 };
+    }
+
+    const userIds = pendingRows.map((r) => Number(r.user_id));
+    const userPh = userIds.map(() => '?').join(',');
+    await executeStatement(
+      conn,
+      `UPDATE users SET status = 'ACTIVE' WHERE id IN (${userPh})`,
+      userIds,
+    );
+
+    const notifBatchId = pendingRows[0]?.batch_id ?? body.batchId ?? null;
+    if (notifBatchId) {
+      const notifRes = await executeStatement(
+        conn,
+        'INSERT INTO notifications (batch_id, title, message, category, created_by_id) VALUES (?, ?, ?, ?, ?)',
+        [
+          notifBatchId,
+          'Student Account Activated',
+          'Your NEC Elite account is now active. Sign in with your institutional email and update your password on first login.',
+          'ACCOUNT_ACTIVATION',
+          actor.id,
+        ],
+      );
+      const notificationId = Number(notifRes.insertId);
+      for (const uid of userIds) {
+        await executeStatement(
+          conn,
+          'INSERT IGNORE INTO notification_recipients (notification_id, user_id) VALUES (?, ?)',
+          [notificationId, uid],
+        );
+      }
+    }
+
+    for (const s of pendingRows) {
+      await sendStudentActivationEmail({
+        recipientEmail: s.email,
+        recipientName: s.full_name,
+        rollNumber: s.roll_number,
+        batchName: s.batch_name ?? 'Assigned Batch',
+        departmentCode: s.department_code,
+      });
+    }
+
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'STUDENTS_APPROVED_ACTIVATED',
+      entityType: 'STUDENT',
+      entityId: body.batchId ?? 0,
+      details: { activatedCount: pendingRows.length, studentIds: pendingRows.map((r) => r.student_id) },
+      ipAddress,
+    });
+
+    return { activatedCount: pendingRows.length };
   });
 }
 

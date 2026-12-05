@@ -24,6 +24,8 @@ export default function StudentContestIdeScreen() {
   const qc = useQueryClient();
 
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [sectionTab, setSectionTab] = useState<'coding' | 'mcqs'>('coding');
+  const [mcqAnswers, setMcqAnswers] = useState<Record<string, number>>({});
   const [language, setLanguage] = useState<ProgrammingLanguage>(PROGRAMMING_LANGUAGES.PYTHON);
   const [code, setCode] = useState(LANGUAGE_STARTER_CODE.PYTHON);
   const [result, setResult] = useState<SubmissionDto | null>(null);
@@ -38,6 +40,14 @@ export default function StudentContestIdeScreen() {
     queryKey: ['mobile-contest-leaderboard', id],
     enabled: Number.isInteger(id) && id > 0,
     queryFn: () => mobileApiClient.getLeaderboard(id, { page: 1, limit: 20 }),
+  });
+
+  const submitMcqMutation = useMutation({
+    mutationFn: () => mobileApiClient.submitContestMcqs(id, mcqAnswers),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['mobile-contest-detail', id] });
+      void qc.invalidateQueries({ queryKey: ['mobile-contest-leaderboard', id] });
+    },
   });
 
   const activeQuestion = detailQuery.data?.data.questions[selectedIdx];
@@ -67,22 +77,70 @@ export default function StudentContestIdeScreen() {
         {detailQuery.data && (
           <>
             <MobileCard title={detailQuery.data.data.title}>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                {detailQuery.data.data.questions.map((q, idx) => (
+              <View style={{ flexDirection: 'row', gap: 6, marginBottom: 8 }}>
+                <PrimaryButton
+                  label={`Coding (${detailQuery.data.data.questions.length})`}
+                  variant={sectionTab === 'coding' ? 'primary' : 'secondary'}
+                  onPress={() => setSectionTab('coding')}
+                />
+                {(detailQuery.data.data.mcqs?.length ?? 0) > 0 && (
                   <PrimaryButton
-                    key={q.id}
-                    label={`Q${q.slotOrder} (${q.difficulty[0]})`}
-                    variant={idx === selectedIdx ? 'primary' : 'secondary'}
-                    onPress={() => {
-                      setSelectedIdx(idx);
-                      setResult(null);
-                    }}
+                    label={`MCQs (${detailQuery.data.data.mcqs?.length ?? 0})`}
+                    variant={sectionTab === 'mcqs' ? 'primary' : 'secondary'}
+                    onPress={() => setSectionTab('mcqs')}
                   />
-                ))}
+                )}
               </View>
+              {sectionTab === 'coding' && (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {detailQuery.data.data.questions.map((q, idx) => (
+                    <PrimaryButton
+                      key={q.id}
+                      label={`Q${q.slotOrder} (${q.difficulty[0]})`}
+                      variant={idx === selectedIdx ? 'primary' : 'secondary'}
+                      onPress={() => {
+                        setSelectedIdx(idx);
+                        setResult(null);
+                      }}
+                    />
+                  ))}
+                </View>
+              )}
             </MobileCard>
 
-            {activeQuestion && (
+            {sectionTab === 'mcqs' && (
+              <MobileCard title="Part B: Conceptual MCQs">
+                {detailQuery.data.data.mcqSubmission && (
+                  <Text style={{ color: '#047857', fontWeight: '600' }}>
+                    Submitted: {detailQuery.data.data.mcqSubmission.correctCount}/
+                    {detailQuery.data.data.mcqSubmission.totalQuestions} (Score:{' '}
+                    {detailQuery.data.data.mcqSubmission.mcqScore})
+                  </Text>
+                )}
+                {(detailQuery.data.data.mcqs ?? []).map((m, idx) => (
+                  <View key={m.id} style={{ borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 8, gap: 4 }}>
+                    <Text style={{ fontWeight: '600', fontSize: 12 }}>
+                      MCQ {idx + 1}: {m.questionText}
+                    </Text>
+                    {m.options.map((opt, optIdx) => (
+                      <PrimaryButton
+                        key={optIdx}
+                        label={opt}
+                        variant={mcqAnswers[String(m.id)] === optIdx ? 'primary' : 'secondary'}
+                        onPress={() => setMcqAnswers((p) => ({ ...p, [String(m.id)]: optIdx }))}
+                      />
+                    ))}
+                  </View>
+                ))}
+                <PrimaryButton
+                  label={submitMcqMutation.isPending ? 'Grading...' : 'Submit Conceptual MCQs'}
+                  onPress={() => submitMcqMutation.mutate()}
+                  disabled={submitMcqMutation.isPending}
+                />
+              </MobileCard>
+            )}
+
+            {sectionTab === 'coding' && activeQuestion && (
               <MobileCard title={activeQuestion.title} subtitle={activeQuestion.constraintsText}>
                 <Text>{activeQuestion.description}</Text>
                 {activeQuestion.sampleTestCases.map((tc, i) => (
@@ -99,6 +157,7 @@ export default function StudentContestIdeScreen() {
               </MobileCard>
             )}
 
+            {sectionTab === 'coding' && (
             <MobileCard title="Mobile Code Editor">
               <MobileCodeEditor
                 language={language}
@@ -127,13 +186,23 @@ export default function StudentContestIdeScreen() {
                 </View>
               )}
             </MobileCard>
+            )}
 
-            <MobileCard title="Leaderboard">
-              {leaderboardQuery.data?.data.map((row) => (
-                <Text key={row.studentId}>
-                  #{row.rank} {row.fullName} ({row.rollNumber}) — {row.totalScore} pts
+            <MobileCard title="Leaderboard (Published Next Day — Monday)">
+              {leaderboardQuery.data?.meta && !leaderboardQuery.data.meta.isPublished ? (
+                <Text style={{ color: '#64748b', fontSize: 12 }}>
+                  {leaderboardQuery.data.meta.message ??
+                    'Leaderboard publishes on Monday following the Sunday contest.'}
                 </Text>
-              ))}
+              ) : (
+                leaderboardQuery.data?.data.map((row) => (
+                  <Text key={row.studentId} style={{ fontSize: 12 }}>
+                    #{row.rank} {row.fullName} ({row.departmentCode ?? row.rollNumber}) — Total:{' '}
+                    {row.totalScore} (Code: {row.codingScore ?? row.totalScore}, MCQ:{' '}
+                    {row.mcqScore ?? 0})
+                  </Text>
+                ))
+              )}
             </MobileCard>
           </>
         )}

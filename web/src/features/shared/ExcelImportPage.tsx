@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type {
   ExcelCommitResponse,
@@ -31,23 +32,19 @@ function downloadCredentialsCsv(creds: IssuedStudentCredentialDto[]) {
 }
 
 export function ExcelImportPage({ rolePrefix }: { rolePrefix: 'admin' | 'coordinator' }) {
-  const [mode, setMode] = useState<'students' | 'masterTimetable' | 'studyPlan'>(
-    rolePrefix === 'admin' ? 'masterTimetable' : 'students',
-  );
+  const [mode, setMode] = useState<'students' | 'masterTimetable' | 'studyPlan'>('masterTimetable');
 
   return (
     <div className="form-grid">
       <Card title="Excel Import Center">
         <div className="filter-group">
-          {rolePrefix === 'admin' && (
-            <button
-              type="button"
-              className={mode === 'masterTimetable' ? 'btn-primary' : 'btn-secondary'}
-              onClick={() => setMode('masterTimetable')}
-            >
-              Master Timetable Workbook (Dept-Wise)
-            </button>
-          )}
+          <button
+            type="button"
+            className={mode === 'masterTimetable' ? 'btn-primary' : 'btn-secondary'}
+            onClick={() => setMode('masterTimetable')}
+          >
+            Master Timetable &amp; Automated Schedule Generator
+          </button>
           <button
             type="button"
             className={mode === 'students' ? 'btn-primary' : 'btn-secondary'}
@@ -65,8 +62,8 @@ export function ExcelImportPage({ rolePrefix }: { rolePrefix: 'admin' | 'coordin
         </div>
       </Card>
 
-      {mode === 'masterTimetable' && rolePrefix === 'admin' ? (
-        <MasterTimetableExcelSection />
+      {mode === 'masterTimetable' ? (
+        <MasterTimetableExcelSection rolePrefix={rolePrefix} />
       ) : mode === 'students' ? (
         <StudentRosterImportSection rolePrefix={rolePrefix} />
       ) : (
@@ -76,7 +73,8 @@ export function ExcelImportPage({ rolePrefix }: { rolePrefix: 'admin' | 'coordin
   );
 }
 
-function MasterTimetableExcelSection() {
+function MasterTimetableExcelSection({ rolePrefix }: { rolePrefix: 'admin' | 'coordinator' }) {
+  const navigate = useNavigate();
   const [targetBatchId, setTargetBatchId] = useState<number | ''>('');
   const [analysis, setAnalysis] = useState<MasterTimetablePreviewResponse | null>(null);
   const [committed, setCommitted] = useState<MasterTimetableCommitResponse | null>(null);
@@ -84,8 +82,8 @@ function MasterTimetableExcelSection() {
   const [busy, setBusy] = useState(false);
 
   const batchesQuery = useQuery({
-    queryKey: ['batches', 'admin'],
-    queryFn: () => apiClient.listBatches('admin', { page: 1, limit: 100 }),
+    queryKey: ['batches', rolePrefix],
+    queryFn: () => apiClient.listBatches(rolePrefix, { page: 1, limit: 100 }),
   });
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -104,24 +102,11 @@ function MasterTimetableExcelSection() {
       const fd = new FormData();
       fd.append('file', file);
       fd.append('batchId', String(chosenBatchId));
-      const res = await apiClient.analyzeMasterTimetable(fd);
-      setAnalysis(res.data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Master timetable analysis failed');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleCommit = async () => {
-    if (!analysis) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await apiClient.commitMasterTimetable(analysis.importId);
+      const res = await apiClient.uploadAndGenerateMasterTimetable(fd);
+      setAnalysis(res.data.preview);
       setCommitted(res.data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Allocation commit failed');
+      setError(err instanceof Error ? err.message : 'Automated workbook generation failed');
     } finally {
       setBusy(false);
     }
@@ -129,9 +114,9 @@ function MasterTimetableExcelSection() {
 
   return (
     <div className="form-grid">
-      <Card title="1. Upload Reference Master Timetable Workbook (.xlsx / .csv)">
+      <Card title="1. Upload Batch Timetable & Student Workbook (.xlsx / .csv)">
         <p style={{ color: 'var(--text-muted)', marginTop: 0 }}>
-          Parses the Master Timetable (Common courses, daily Aptitude, and department tracks) per Batch with full learning resources and proctored assessments.
+          Uploading automatically parses every worksheet (Courses, Day-wise Syllabus, Aptitude, and Student List), maps academic days excluding Sundays, generates the full Day 1..N schedule, 5–6h Home Study plans, Course/Saturday/Monthly assessments, and all Sunday Weekly Contests in <strong>PENDING APPROVAL</strong> state.
         </p>
         <div className="filter-group" style={{ marginBottom: 12 }}>
           <div className="form-field" style={{ minWidth: 240 }}>
@@ -149,28 +134,70 @@ function MasterTimetableExcelSection() {
           </div>
         </div>
         <input type="file" accept=".xlsx,.xls,.csv" onChange={handleUpload} disabled={busy} />
-        {busy && <p style={{ color: 'var(--primary)' }}>Analyzing workbook sheets, course codes, and departments...</p>}
+        {busy && <p style={{ color: 'var(--primary)' }}>Analyzing workbook sheets, calculating academic calendar (excluding Sundays), generating Day 1..N schedules, assessments &amp; Sunday contests...</p>}
         {error && <p className="error-text">{error}</p>}
       </Card>
+
+      {committed && (
+        <Card
+          title="Automated Batch Schedule & Contests Generated (Pending Review)"
+          actions={
+            <button
+              type="button"
+              className="btn-primary btn-sm"
+              onClick={() => navigate(`/${rolePrefix}/timetable`)}
+            >
+              Open Schedule Management &amp; Approve
+            </button>
+          }
+        >
+          <p style={{ marginTop: 0 }}>
+            Upserted <strong>{committed.coursesUpserted}</strong> courses and{' '}
+            <strong>{committed.dayEntriesUpserted}</strong> syllabus day entries. Schedule is ready in{' '}
+            <StatusBadge value={committed.scheduleApprovalStatus ?? 'PENDING_APPROVAL'} /> state for Admin &amp; Coordinator review.
+            {(committed.studentsImportedPending ?? 0) > 0 && (
+              <>
+                {' '}Imported <strong>{committed.studentsImportedPending}</strong> student accounts as{' '}
+                <strong>PENDING_APPROVAL</strong>.
+              </>
+            )}
+          </p>
+          <div className="grid-kpi" style={{ marginBottom: 0 }}>
+            <div>
+              <div className="kpi-label">Verified Resources</div>
+              <div className="kpi-value">{committed.resourcesExtracted ?? 0}</div>
+            </div>
+            <div>
+              <div className="kpi-label">In-College Slots</div>
+              <div className="kpi-value">{committed.collegeItemsCreated ?? 0}</div>
+            </div>
+            <div>
+              <div className="kpi-label">Home Study Plans</div>
+              <div className="kpi-value">{committed.homeStudyPlansCreated ?? 0}</div>
+            </div>
+            <div>
+              <div className="kpi-label">Assessments</div>
+              <div className="kpi-value">{committed.assessmentsScheduled ?? 0}</div>
+            </div>
+            <div>
+              <div className="kpi-label">Sunday Contests</div>
+              <div className="kpi-value">{committed.weeklyContestsGenerated ?? 0}</div>
+            </div>
+            <div>
+              <div className="kpi-label">Flagged Validations</div>
+              <div className="kpi-value">
+                {(committed.flaggedAssessmentsCount ?? 0) + (committed.flaggedContestsCount ?? 0)}
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
 
       {analysis && (
         <>
           <Card
             title={`2. Workbook Analysis: ${analysis.workbookTitle ?? analysis.fileName}`}
-            actions={
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={
-                  busy ||
-                  analysis.validationErrors.length > 0 ||
-                  Boolean(committed)
-                }
-                onClick={handleCommit}
-              >
-                Allocate Dept-Wise Tasks (ACID Commit)
-              </button>
-            }
+            actions={<StatusBadge value={analysis.status} />}
           >
             <div className="grid-kpi">
               <div>
@@ -271,18 +298,6 @@ function MasterTimetableExcelSection() {
             </div>
           </Card>
         </>
-      )}
-
-      {committed && (
-        <Card title="Master Timetable Committed (ACID Transaction)">
-          <p style={{ margin: 0 }}>
-            Upserted <strong>{committed.coursesUpserted}</strong> courses and{' '}
-            <strong>{committed.dayEntriesUpserted}</strong> syllabus day entries; allocated{' '}
-            <strong>{committed.allocatedTasksCount}</strong> department-specific tasks across{' '}
-            <strong>{committed.matchedStudentsCount}</strong> students (notified{' '}
-            {committed.notifiedStudentsCount} students).
-          </p>
-        </Card>
       )}
     </div>
   );

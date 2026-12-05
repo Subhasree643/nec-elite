@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { IssuedStudentCredentialDto } from '@nec-elite/shared-types';
-import { createStudentSchema } from '@nec-elite/validation';
 import {
   Card,
   ConfirmDialog,
@@ -17,6 +17,7 @@ export function StudentsManagementPage({
   rolePrefix: 'admin' | 'coordinator';
 }) {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [batchId, setBatchId] = useState<number | undefined>();
@@ -24,18 +25,9 @@ export function StudentsManagementPage({
   const [sortBy, setSortBy] = useState<'createdAt' | 'rollNumber' | 'fullName'>('createdAt');
   const [sortOrder, setSortOrder] = useState<'ASC' | 'DESC'>('DESC');
 
-  const [showCreate, setShowCreate] = useState(false);
-  const [form, setForm] = useState({
-    rollNumber: '',
-    email: '',
-    fullName: '',
-    phone: '',
-    departmentId: '',
-    batchId: '',
-  });
-  const [formError, setFormError] = useState<string | null>(null);
   const [deactivateTargetId, setDeactivateTargetId] = useState<number | null>(null);
   const [issuedCred, setIssuedCred] = useState<IssuedStudentCredentialDto | null>(null);
+  const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
 
   const batchesQuery = useQuery({
     queryKey: ['batches', rolePrefix],
@@ -56,19 +48,13 @@ export function StudentsManagementPage({
       }),
   });
 
-  const createMutation = useMutation({
-    mutationFn: (payload: Record<string, unknown>) =>
-      apiClient.createStudent(rolePrefix, payload),
+  const approveMutation = useMutation({
+    mutationFn: (vars: { batchId?: number; studentIds?: number[] }) =>
+      apiClient.approvePendingStudents(rolePrefix, vars),
     onSuccess: (res) => {
+      setApprovalNotice(`Activated ${res.data.activatedCount} pending student account(s) and sent login instructions.`);
       void qc.invalidateQueries({ queryKey: ['students'] });
-      setShowCreate(false);
-      setForm({ rollNumber: '', email: '', fullName: '', phone: '', departmentId: '', batchId: '' });
-      setFormError(null);
-      if (res.data.issuedCredential) {
-        setIssuedCred(res.data.issuedCredential);
-      }
     },
-    onError: (err) => setFormError(err instanceof Error ? err.message : 'Create failed'),
   });
 
   const resetPwdMutation = useMutation({
@@ -76,35 +62,34 @@ export function StudentsManagementPage({
     onSuccess: (res) => setIssuedCred(res.data),
   });
 
-  const handleCreate = (e: React.FormEvent) => {
-    e.preventDefault();
-    const selectedBatch = batchesQuery.data?.data.find((b) => b.id === Number(form.batchId));
-    const parsed = createStudentSchema.safeParse({
-      rollNumber: form.rollNumber,
-      email: form.email,
-      fullName: form.fullName,
-      phone: form.phone || null,
-      departmentId: Number(
-        form.departmentId || selectedBatch?.departments?.[0]?.id || selectedBatch?.departmentId,
-      ),
-      batchId: Number(form.batchId),
-    });
-    if (!parsed.success) {
-      setFormError(parsed.error.issues[0]?.message ?? 'Invalid input');
-      return;
-    }
-    createMutation.mutate(parsed.data);
-  };
-
   return (
     <Card
-      title="Students Directory"
+      title="Students Directory (Excel-Imported)"
       actions={
-        <button type="button" className="btn-primary" onClick={() => setShowCreate(true)}>
-          + Add Student
-        </button>
+        <div className="filter-group" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className="btn-primary btn-sm"
+            disabled={approveMutation.isPending}
+            onClick={() => approveMutation.mutate({ batchId })}
+          >
+            {approveMutation.isPending ? 'Approving...' : 'Approve Pending Students'}
+          </button>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            onClick={() => navigate(`/${rolePrefix}/import`)}
+          >
+            Import Students from Excel
+          </button>
+        </div>
       }
     >
+      {approvalNotice && (
+        <div className="card" style={{ marginBottom: 12, background: '#ecfdf5', borderColor: '#6ee7b7' }}>
+          {approvalNotice}
+        </div>
+      )}
       <div className="toolbar">
         <div className="filter-group">
           <input
@@ -138,6 +123,7 @@ export function StudentsManagementPage({
             }}
           >
             <option value="">All Statuses</option>
+            <option value="PENDING_APPROVAL">PENDING APPROVAL</option>
             <option value="ACTIVE">ACTIVE</option>
             <option value="INACTIVE">INACTIVE</option>
             <option value="LOCKED">LOCKED</option>
@@ -173,7 +159,7 @@ export function StudentsManagementPage({
                 <th>Department</th>
                 <th>Batch</th>
                 <th>Status</th>
-                {rolePrefix === 'admin' && <th>Actions</th>}
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -182,31 +168,45 @@ export function StudentsManagementPage({
                   <td>
                     <code>{s.rollNumber}</code>
                   </td>
-                  <td>{s.fullName}</td>
+                  <td>
+                    {s.fullName}{' '}
+                    {s.isTestAccount && <span className="badge badge-warning">TEST ACCOUNT</span>}
+                  </td>
                   <td>{s.email}</td>
                   <td>{s.departmentCode}</td>
                   <td>{s.batchName ?? 'Unassigned'}</td>
                   <td>
                     <StatusBadge value={s.status} />
                   </td>
-                  {rolePrefix === 'admin' && (
-                    <td style={{ display: 'flex', gap: 6 }}>
+                  <td style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {s.status === 'PENDING_APPROVAL' && (
                       <button
                         type="button"
-                        className="btn-secondary btn-sm"
-                        onClick={() => resetPwdMutation.mutate(s.id)}
+                        className="btn-primary btn-sm"
+                        onClick={() => approveMutation.mutate({ studentIds: [s.id] })}
                       >
-                        Reset Password
+                        Approve &amp; Activate
                       </button>
-                      <button
-                        type="button"
-                        className="btn-secondary btn-sm"
-                        onClick={() => setDeactivateTargetId(s.id)}
-                      >
-                        Deactivate
-                      </button>
-                    </td>
-                  )}
+                    )}
+                    {rolePrefix === 'admin' && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          onClick={() => resetPwdMutation.mutate(s.id)}
+                        >
+                          Reset Password
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          onClick={() => setDeactivateTargetId(s.id)}
+                        >
+                          Deactivate
+                        </button>
+                      </>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -214,84 +214,6 @@ export function StudentsManagementPage({
         </div>
         <PaginationControls pagination={studentsQuery.data?.pagination} onPageChange={setPage} />
       </StateView>
-
-      {showCreate && (
-        <div className="modal-backdrop">
-          <form className="modal-card form-grid" onSubmit={handleCreate}>
-            <h3 style={{ margin: 0 }}>Create Student</h3>
-            <div className="form-field">
-              <label>Roll Number (leading zeros preserved)</label>
-              <input
-                value={form.rollNumber}
-                onChange={(e) => setForm({ ...form, rollNumber: e.target.value })}
-                placeholder="00234"
-                required
-              />
-            </div>
-            <div className="form-field">
-              <label>Full Name</label>
-              <input
-                value={form.fullName}
-                onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-                required
-              />
-            </div>
-            <div className="form-field">
-              <label>Email</label>
-              <input
-                type="email"
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-                required
-              />
-            </div>
-            <div className="form-field">
-              <label>Batch</label>
-              <select
-                value={form.batchId}
-                onChange={(e) => setForm({ ...form, batchId: e.target.value, departmentId: '' })}
-                required
-              >
-                <option value="">Select Batch...</option>
-                {batchesQuery.data?.data.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name} ({b.departmentCode})
-                  </option>
-                ))}
-              </select>
-            </div>
-            {form.batchId && (
-              <div className="form-field">
-                <label>Department</label>
-                <select
-                  value={form.departmentId}
-                  onChange={(e) => setForm({ ...form, departmentId: e.target.value })}
-                  required
-                >
-                  <option value="">Select Department...</option>
-                  {(
-                    batchesQuery.data?.data.find((b) => b.id === Number(form.batchId))
-                      ?.departments ?? []
-                  ).map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.code} — {d.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-            {formError && <div className="error-text">{formError}</div>}
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button type="button" className="btn-secondary" onClick={() => setShowCreate(false)}>
-                Cancel
-              </button>
-              <button type="submit" className="btn-primary" disabled={createMutation.isPending}>
-                {createMutation.isPending ? 'Saving...' : 'Create Student'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
 
       <ConfirmDialog
         open={deactivateTargetId !== null}

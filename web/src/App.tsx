@@ -11,15 +11,16 @@ import { TimetableCalendarPage } from './features/shared/TimetableCalendarPage';
 import { AdminDashboardPage } from './features/admin/AdminDashboardPage';
 import { BatchesDepartmentsPage } from './features/admin/BatchesDepartmentsPage';
 import { CoordinatorsPage } from './features/admin/CoordinatorsPage';
-import { AiQuestionsPage } from './features/admin/AiQuestionsPage';
 import { ContestsManagementPage } from './features/admin/ContestsManagementPage';
 import { AuditLogsPage } from './features/admin/AuditLogsPage';
 import {
+  CoordinatorContestsPage,
   CoordinatorDashboardPage,
   CoordinatorNotificationsPage,
 } from './features/coordinator/CoordinatorPages';
 import { StudentDashboardPage } from './features/student/StudentDashboardPage';
 import { StudentRoadmapPage } from './features/student/StudentRoadmapPage';
+import { StudentAssessmentsPage } from './features/student/StudentAssessmentsPage';
 import { ContestIdePage, StudentContestsPage } from './features/student/StudentContestsPage';
 import {
   NotificationsPage,
@@ -78,7 +79,7 @@ export function App() {
               <Route path="students" element={<StudentsManagementPage rolePrefix="admin" />} />
               <Route path="import" element={<ExcelImportPage rolePrefix="admin" />} />
               <Route path="timetable" element={<TimetableCalendarPage rolePrefix="admin" />} />
-              <Route path="questions" element={<AiQuestionsPage />} />
+              <Route path="questions" element={<Navigate to="/admin/timetable" replace />} />
               <Route path="contests" element={<ContestsManagementPage />} />
               <Route path="audit-logs" element={<AuditLogsPage />} />
             </Route>
@@ -97,10 +98,8 @@ export function App() {
                 element={<StudentsManagementPage rolePrefix="coordinator" />}
               />
               <Route path="import" element={<ExcelImportPage rolePrefix="coordinator" />} />
-              <Route
-                path="timetable"
-                element={<TimetableCalendarPage rolePrefix="coordinator" />}
-              />
+              <Route path="timetable" element={<TimetableCalendarPage rolePrefix="coordinator" />} />
+              <Route path="contests" element={<CoordinatorContestsPage />} />
               <Route path="notifications" element={<CoordinatorNotificationsPage />} />
             </Route>
 
@@ -114,6 +113,7 @@ export function App() {
             >
               <Route path="dashboard" element={<StudentDashboardPage />} />
               <Route path="roadmap" element={<StudentRoadmapPage />} />
+              <Route path="assessments" element={<StudentAssessmentsPage />} />
               <Route path="contests" element={<StudentContestsPage />} />
               <Route path="contests/:contestId" element={<ContestIdePage />} />
               <Route path="submissions" element={<StudentSubmissionsPage />} />

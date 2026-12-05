@@ -14,18 +14,12 @@ import { mobileApiClient } from '../../src/services/api';
 
 export default function AdminToolsScreen() {
   const qc = useQueryClient();
-  const [section, setSection] = useState<
-    'questions' | 'import' | 'timetable' | 'coordinators' | 'audit'
-  >('import');
+  const [section, setSection] = useState<'import' | 'timetable' | 'coordinators' | 'audit'>(
+    'import',
+  );
 
   const [coordForm, setCoordForm] = useState({ fullName: '', email: '', password: '' });
   const [auditPage, setAuditPage] = useState(1);
-
-  const questionsQuery = useQuery({
-    queryKey: ['mobile-admin-questions'],
-    enabled: section === 'questions',
-    queryFn: () => mobileApiClient.listAdminQuestions({ page: 1, limit: 20 }),
-  });
 
   const coordsQuery = useQuery({
     queryKey: ['mobile-admin-coordinators'],
@@ -37,17 +31,6 @@ export default function AdminToolsScreen() {
     queryKey: ['mobile-admin-audit', auditPage],
     enabled: section === 'audit',
     queryFn: () => mobileApiClient.listAuditLogs({ page: auditPage, limit: 15 }),
-  });
-
-  const generateMutation = useMutation({
-    mutationFn: () => mobileApiClient.generateAiQuestions({ topicId: 1, difficulty: 'MEDIUM', count: 2 }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['mobile-admin-questions'] }),
-  });
-
-  const reviewMutation = useMutation({
-    mutationFn: (vars: { id: number; decision: 'APPROVED' | 'REJECTED' }) =>
-      mobileApiClient.reviewQuestion(vars.id, vars.decision),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['mobile-admin-questions'] }),
   });
 
   const createCoordMutation = useMutation({
@@ -78,12 +61,7 @@ export default function AdminToolsScreen() {
           onPress={() => setSection('import')}
         />
         <PrimaryButton
-          label="AI Questions"
-          variant={section === 'questions' ? 'primary' : 'secondary'}
-          onPress={() => setSection('questions')}
-        />
-        <PrimaryButton
-          label="Timetable"
+          label="Schedule Mgmt"
           variant={section === 'timetable' ? 'primary' : 'secondary'}
           onPress={() => setSection('timetable')}
         />
@@ -101,34 +79,6 @@ export default function AdminToolsScreen() {
 
       {section === 'import' && <ExcelImportScreen rolePrefix="admin" />}
       {section === 'timetable' && <TimetableScreen rolePrefix="admin" />}
-      {section === 'questions' && (
-        <ScreenScroll>
-          <MobileCard title="AI Question Review">
-            <PrimaryButton
-              label="Generate 2 Medium AI Questions"
-              onPress={() => generateMutation.mutate()}
-            />
-          </MobileCard>
-          {questionsQuery.data?.data.map((q) => (
-            <MobileCard key={q.id} title={q.title} subtitle={`${q.topicName} • ${q.difficulty}`}>
-              <MobileBadge value={q.reviewStatus} />
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                <PrimaryButton
-                  label="Approve"
-                  disabled={q.reviewStatus === 'APPROVED'}
-                  onPress={() => reviewMutation.mutate({ id: q.id, decision: 'APPROVED' })}
-                />
-                <PrimaryButton
-                  label="Reject"
-                  variant="danger"
-                  disabled={q.reviewStatus === 'REJECTED'}
-                  onPress={() => reviewMutation.mutate({ id: q.id, decision: 'REJECTED' })}
-                />
-              </View>
-            </MobileCard>
-          ))}
-        </ScreenScroll>
-      )}
       {section === 'coordinators' && (
         <ScreenScroll>
           <MobileCard title="Add Coordinator">

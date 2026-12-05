@@ -53,3 +53,35 @@ export async function sendPasswordResetCodeEmail(
 
   return { deliveryMode: 'EMAIL' };
 }
+
+export async function sendStudentActivationEmail(params: {
+  recipientEmail: string;
+  recipientName: string;
+  rollNumber: string;
+  batchName: string;
+  departmentCode: string;
+}): Promise<void> {
+  const hasSmtp = Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS);
+  const textBody = `Hello ${params.recipientName},\n\nYour NEC Elite Training Platform student account (${params.rollNumber} • ${params.departmentCode} ${params.batchName}) has been approved and activated.\n\nSign in using your registered institutional email (${params.recipientEmail}) and your issued initial password, then change your password upon first login.\n\n— NEC Elite Training Platform`;
+
+  if (!hasSmtp) {
+    console.info(
+      `[NEC Elite Mailer] Account activation notice queued for ${params.recipientEmail} (${params.rollNumber} • ${params.departmentCode})`,
+    );
+    return;
+  }
+
+  const transporter = nodemailer.createTransport({
+    host: env.SMTP_HOST,
+    port: env.SMTP_PORT,
+    secure: env.SMTP_SECURE,
+    auth: { user: env.SMTP_USER, pass: env.SMTP_PASS },
+  });
+
+  await transporter.sendMail({
+    from: env.SMTP_FROM,
+    to: params.recipientEmail,
+    subject: 'NEC Elite Platform — Account Approved & Activated',
+    text: textBody,
+  });
+}

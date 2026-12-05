@@ -22,8 +22,9 @@ interface LoginUserRow extends RowDataPacket {
   password_hash: string;
   full_name: string;
   role: UserRole;
-  status: 'ACTIVE' | 'INACTIVE' | 'LOCKED';
+  status: 'PENDING_APPROVAL' | 'ACTIVE' | 'INACTIVE' | 'LOCKED';
   must_change_password: number;
+  is_test_account: number;
   student_id: number | null;
   roll_number: string | null;
   batch_id: number | null;
@@ -57,7 +58,7 @@ export async function loginUser(
   const pool = getPool();
   const rows = await queryRows<LoginUserRow>(
     pool,
-    `SELECT u.id, u.email, u.password_hash, u.full_name, u.role, u.status, u.must_change_password,
+    `SELECT u.id, u.email, u.password_hash, u.full_name, u.role, u.status, u.must_change_password, u.is_test_account,
             s.id AS student_id, s.roll_number, sba.batch_id
      FROM users u
      LEFT JOIN students s ON s.user_id = u.id AND s.deleted_at IS NULL
@@ -70,6 +71,11 @@ export async function loginUser(
   const userRow = rows[0];
   if (!userRow) {
     throw new UnauthorizedError('Invalid email or password');
+  }
+  if (userRow.status === USER_STATUS.PENDING_APPROVAL) {
+    throw new UnauthorizedError(
+      'Your student account is pending Admin/Coordinator approval before activation',
+    );
   }
   if (userRow.status !== USER_STATUS.ACTIVE) {
     throw new UnauthorizedError('User account is inactive or locked');
@@ -119,6 +125,7 @@ export async function loginUser(
     role: userRow.role,
     status: userRow.status,
     mustChangePassword: Boolean(userRow.must_change_password),
+    isTestAccount: Boolean(userRow.is_test_account),
     studentId: userRow.student_id ? Number(userRow.student_id) : null,
     rollNumber: userRow.roll_number ?? null,
     batchId: userRow.batch_id ? Number(userRow.batch_id) : null,

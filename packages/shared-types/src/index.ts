@@ -54,6 +54,7 @@ export interface AuthUser {
   role: UserRole;
   status: UserStatus;
   mustChangePassword?: boolean;
+  isTestAccount?: boolean;
   studentId?: number | null;
   rollNumber?: string | null;
   batchId?: number | null;
@@ -81,9 +82,17 @@ export interface LoginResponseData {
 export interface DepartmentDto {
   id: number;
   code: string;
+  emailCode?: string | null;
   name: string;
   createdAt: string;
 }
+
+export type ScheduleApprovalStatus =
+  | 'NONE'
+  | 'PENDING_APPROVAL'
+  | 'APPROVED'
+  | 'PUBLISHED'
+  | 'REJECTED';
 
 export interface BatchDto {
   id: number;
@@ -98,6 +107,7 @@ export interface BatchDto {
   status: BatchStatus;
   currentAcademicDay: number;
   allowFutureTasks: boolean;
+  scheduleApprovalStatus?: ScheduleApprovalStatus;
   studentCount: number;
   coordinatorCount: number;
   version: number;
@@ -125,6 +135,7 @@ export interface StudentDto {
   batchId: number | null;
   batchName: string | null;
   status: UserStatus;
+  isTestAccount?: boolean;
   version: number;
   createdAt: string;
 }
@@ -349,7 +360,205 @@ export interface MasterTimetableCommitResponse {
   matchedStudentsCount: number;
   allocatedTasksCount: number;
   notifiedStudentsCount: number;
+  resourcesExtracted?: number;
+  collegeItemsCreated?: number;
+  homeStudyPlansCreated?: number;
+  assessmentsScheduled?: number;
+  weeklyContestsGenerated?: number;
+  studentsImportedPending?: number;
+  flaggedAssessmentsCount?: number;
+  flaggedContestsCount?: number;
+  scheduleApprovalStatus?: ScheduleApprovalStatus;
   departmentBreakdown: MasterTimetableDepartmentSummaryDto[];
+}
+
+export interface BatchCalendarDayDto {
+  id: number;
+  batchId: number;
+  calendarDate: string;
+  dayType: 'WORKING' | 'SUNDAY' | 'HOLIDAY';
+  academicDayNumber: number | null;
+  weekNumber: number;
+  label: string | null;
+}
+
+export interface ScheduleItemChangeHistoryDto {
+  id: number;
+  batchId: number;
+  entityKind: 'COLLEGE_ITEM' | 'HOME_TASK' | 'ASSESSMENT' | 'BATCH_SCHEDULE';
+  entityId: number;
+  academicDayNumber: number | null;
+  actionType: string;
+  previousValue: Record<string, unknown> | null;
+  newValue: Record<string, unknown> | null;
+  changedById: number;
+  changedByName: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface BatchScheduleOverviewResponse {
+  batch: BatchDto;
+  calendar: BatchCalendarDayDto[];
+  collegeItems: CollegeScheduleItemDto[];
+  homePlans: HomeStudyPlanDto[];
+  assessments: AssessmentSummaryDto[];
+  contests: ContestDto[];
+  courses: Array<{
+    id: number;
+    canonicalKey: string;
+    primaryCode: string | null;
+    courseName: string;
+    departmentScope: string;
+    daysLabel: string;
+    durationLabel: string;
+    isDailyRecurring: boolean;
+    onlineCourses: string | null;
+    practiceResources: string | null;
+    companyProblems: string | null;
+    assessmentDetails: string | null;
+  }>;
+  changeHistory: ScheduleItemChangeHistoryDto[];
+}
+
+export interface ResourceLinkDto {
+  id?: number;
+  resourceType: string;
+  title: string;
+  externalId?: string | null;
+  url: string | null;
+  linkAvailable: boolean;
+  topicHint?: string | null;
+  companyTags?: string | null;
+  difficultyHint?: string;
+}
+
+export interface CollegeScheduleItemDto {
+  id: number;
+  batchId: number;
+  departmentId: number;
+  courseId: number | null;
+  academicDayNumber: number;
+  scheduledDate: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  slotOrder: number;
+  itemType: string;
+  title: string;
+  description: string | null;
+  resources: ResourceLinkDto[];
+  topics: string[];
+  isSystemGenerated: boolean;
+  sourceTag: string;
+  status: 'PENDING' | 'COMPLETED';
+  completedAt: string | null;
+}
+
+export interface HomeStudyTaskDto {
+  id: number;
+  homeStudyPlanId: number;
+  batchId: number;
+  departmentId: number;
+  courseId: number | null;
+  academicDayNumber: number;
+  taskOrder: number;
+  taskType: string;
+  title: string;
+  description: string | null;
+  topicName: string;
+  durationMinutes: number;
+  resources: ResourceLinkDto[];
+  sourceTag: string;
+  status: 'PENDING' | 'COMPLETED';
+  completedAt: string | null;
+}
+
+export interface HomeStudyPlanDto {
+  id: number;
+  batchId: number;
+  departmentId: number;
+  academicDayNumber: number;
+  scheduledDate: string;
+  totalMinutes: number;
+  syllabusTopics: string[];
+  tasks: HomeStudyTaskDto[];
+}
+
+export interface McqQuestionDto {
+  id: number;
+  difficulty: 'EASY' | 'MEDIUM' | 'HARD';
+  questionText: string;
+  options: string[];
+  sourceReference?: string | null;
+}
+
+export interface AssessmentAttemptSummaryDto {
+  id: number;
+  mcqScore: number;
+  codingScore: number;
+  totalScore: number;
+  maxScore: number;
+  percentScore: number;
+  passed: boolean;
+  submittedAt: string;
+}
+
+export interface AssessmentSummaryDto {
+  id: number;
+  batchId: number;
+  departmentId: number | null;
+  departmentCode?: string | null;
+  courseId: number | null;
+  assessmentKind: 'COURSE_ASSESSMENT' | 'SATURDAY_APTITUDE' | 'MONTHLY_APTITUDE_MOCK' | 'CONCEPTUAL_MCQ';
+  title: string;
+  description: string | null;
+  academicDayNumber: number;
+  scheduledDate: string;
+  durationMinutes: number;
+  codingQuestionCount: number;
+  mcqQuestionCount: number;
+  passingCriteria: string | null;
+  passingPercent: number;
+  targetPercent: number | null;
+  proctoringMode: string | null;
+  topicsText: string | null;
+  mockSource: string | null;
+  status: string;
+  validationStatus?: 'VALID' | 'FLAGGED';
+  validationIssues?: string[] | null;
+  attempt?: AssessmentAttemptSummaryDto | null;
+}
+
+export interface AssessmentDetailDto extends AssessmentSummaryDto {
+  mcqs: McqQuestionDto[];
+  codingQuestions: StudentContestQuestionDto[];
+  mcqReview?: Array<{
+    mcqId: number;
+    questionText: string;
+    selectedOption: number | null;
+    correctOptionIndex: number;
+    isCorrect: boolean;
+    explanation: string;
+  }>;
+}
+
+export interface AdminFeedbackDto {
+  id: number;
+  senderId: number;
+  senderName: string;
+  targetScope: 'INDIVIDUAL' | 'BATCH' | 'DEPARTMENT';
+  batchId: number | null;
+  batchName: string | null;
+  departmentId: number | null;
+  departmentCode: string | null;
+  studentId: number | null;
+  studentName: string | null;
+  contestId: number | null;
+  title: string;
+  message: string;
+  recipientCount: number;
+  createdAt: string;
 }
 
 export interface QuestionTestCaseAdminDto {
@@ -398,20 +607,36 @@ export interface ContestDto {
   id: number;
   batchId: number;
   batchName: string;
+  weekNumber?: number | null;
+  academicDayStart?: number | null;
+  academicDayEnd?: number | null;
   title: string;
   description: string;
   status: ContestStatus;
   startTime: string;
   endTime: string;
   questionCount: number;
+  easyCount?: number;
   mediumCount: number;
   hardCount: number;
+  mcqCount?: number;
+  isAutoGenerated?: boolean;
+  leaderboardPublishAt?: string | null;
+  validationStatus?: 'VALID' | 'FLAGGED';
+  validationIssues?: string[] | null;
   version: number;
   createdAt: string;
 }
 
 export interface ContestDetailForStudentDto extends ContestDto {
   questions: StudentContestQuestionDto[];
+  mcqs?: McqQuestionDto[];
+  mcqSubmission?: {
+    correctCount: number;
+    totalQuestions: number;
+    mcqScore: number;
+    submittedAt: string;
+  } | null;
 }
 
 export interface SubmissionDto {
@@ -439,9 +664,13 @@ export interface LeaderboardEntryDto {
   studentId: number;
   rollNumber: string;
   fullName: string;
+  departmentCode?: string;
+  codingScore?: number;
+  mcqScore?: number;
   totalScore: number;
   solvedCount: number;
   totalTimeMs: number;
+  completionStatus?: string;
 }
 
 export interface TopicMetricDto {

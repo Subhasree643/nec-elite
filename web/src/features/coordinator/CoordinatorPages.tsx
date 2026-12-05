@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Card, StateView } from '../../components/ui/CommonUi';
+import { Card, PaginationControls, StateView, StatusBadge } from '../../components/ui/CommonUi';
 import { apiClient } from '../../services/api';
 
 export function CoordinatorDashboardPage() {
@@ -135,6 +135,119 @@ export function CoordinatorNotificationsPage() {
         </button>
         {sentInfo && <p style={{ color: 'var(--success)', margin: 0 }}>{sentInfo}</p>}
       </form>
+    </Card>
+  );
+}
+
+export function CoordinatorContestsPage() {
+  const qc = useQueryClient();
+  const [page, setPage] = useState(1);
+
+  const contestsQuery = useQuery({
+    queryKey: ['coordinator-contests', page],
+    queryFn: () => apiClient.listCoordinatorContests({ page, limit: 20 }),
+  });
+
+  const reviewMutation = useMutation({
+    mutationFn: (vars: { id: number; decision: 'APPROVED' | 'REJECTED'; version: number }) =>
+      apiClient.reviewCoordinatorContest(vars.id, vars.decision, vars.version),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['coordinator-contests'] }),
+  });
+
+  const publishMutation = useMutation({
+    mutationFn: (vars: { id: number; version: number }) =>
+      apiClient.publishCoordinatorContest(vars.id, vars.version),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['coordinator-contests'] }),
+  });
+
+  return (
+    <Card title="Weekly Sunday Contests Review &amp; Publishing">
+      <StateView
+        loading={contestsQuery.isLoading}
+        error={contestsQuery.error}
+        empty={(contestsQuery.data?.data ?? []).length === 0}
+        emptyMessage="No weekly contests generated for your assigned batches yet."
+      >
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Title</th>
+                <th>Batch</th>
+                <th>Composition</th>
+                <th>Window</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {contestsQuery.data?.data.map((c) => (
+                <tr key={c.id}>
+                  <td>{c.title}</td>
+                  <td>{c.batchName}</td>
+                  <td>
+                    {(c.easyCount ?? 0) > 0
+                      ? `${c.easyCount}E + ${c.mediumCount}M + ${c.hardCount}H + ${c.mcqCount ?? 0} MCQs`
+                      : `${c.mediumCount}M + ${c.hardCount}H`}
+                  </td>
+                  <td>
+                    {new Date(c.startTime).toLocaleDateString()} –{' '}
+                    {new Date(c.endTime).toLocaleDateString()}
+                  </td>
+                  <td>
+                    <StatusBadge value={c.status} />
+                  </td>
+                  <td style={{ display: 'flex', gap: 6 }}>
+                    {c.status === 'PENDING_APPROVAL' && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn-primary btn-sm"
+                          disabled={reviewMutation.isPending}
+                          onClick={() =>
+                            reviewMutation.mutate({
+                              id: c.id,
+                              decision: 'APPROVED',
+                              version: c.version,
+                            })
+                          }
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-danger btn-sm"
+                          disabled={reviewMutation.isPending}
+                          onClick={() =>
+                            reviewMutation.mutate({
+                              id: c.id,
+                              decision: 'REJECTED',
+                              version: c.version,
+                            })
+                          }
+                        >
+                          Reject
+                        </button>
+                      </>
+                    )}
+                    {c.status === 'APPROVED' && (
+                      <button
+                        type="button"
+                        className="btn-primary btn-sm"
+                        disabled={publishMutation.isPending}
+                        onClick={() => publishMutation.mutate({ id: c.id, version: c.version })}
+                      >
+                        Publish Now
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <PaginationControls pagination={contestsQuery.data?.pagination} onPageChange={setPage} />
+      </StateView>
     </Card>
   );
 }

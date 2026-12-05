@@ -6,12 +6,13 @@ import { apiClient } from '../../services/api';
 export function BatchesDepartmentsPage() {
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
-  const [deptForm, setDeptForm] = useState({ code: '', name: '' });
+  const [deptForm, setDeptForm] = useState({ code: '', emailCode: '', name: '' });
   const [batchForm, setBatchForm] = useState({
     departmentIds: [] as number[],
     name: '',
     academicYear: '2026-2027',
     startDate: new Date().toISOString().slice(0, 10),
+    endDate: '',
   });
   const [batchError, setBatchError] = useState<string | null>(null);
 
@@ -26,9 +27,14 @@ export function BatchesDepartmentsPage() {
   });
 
   const createDept = useMutation({
-    mutationFn: () => apiClient.createDepartment(deptForm),
+    mutationFn: () =>
+      apiClient.createDepartment({
+        code: deptForm.code,
+        emailCode: deptForm.emailCode || null,
+        name: deptForm.name,
+      }),
     onSuccess: () => {
-      setDeptForm({ code: '', name: '' });
+      setDeptForm({ code: '', emailCode: '', name: '' });
       void qc.invalidateQueries({ queryKey: ['departments'] });
     },
   });
@@ -40,10 +46,11 @@ export function BatchesDepartmentsPage() {
         name: batchForm.name,
         academicYear: batchForm.academicYear,
         startDate: batchForm.startDate,
+        endDate: batchForm.endDate || null,
       }),
     onSuccess: () => {
       setBatchError(null);
-      setBatchForm({ ...batchForm, name: '', departmentIds: [] });
+      setBatchForm({ ...batchForm, name: '', departmentIds: [], endDate: '' });
       void qc.invalidateQueries({ queryKey: ['batches'] });
     },
     onError: (err) => setBatchError(err instanceof Error ? err.message : 'Batch creation failed'),
@@ -125,6 +132,12 @@ export function BatchesDepartmentsPage() {
             required
           />
           <input
+            placeholder="Email Code (e.g. 104)"
+            value={deptForm.emailCode}
+            onChange={(e) => setDeptForm({ ...deptForm, emailCode: e.target.value })}
+            style={{ width: 140 }}
+          />
+          <input
             placeholder="Department Name"
             value={deptForm.name}
             onChange={(e) => setDeptForm({ ...deptForm, name: e.target.value })}
@@ -137,7 +150,8 @@ export function BatchesDepartmentsPage() {
         <div className="filter-group">
           {deptsQuery.data?.data.map((d) => (
             <span key={d.id} className="badge badge-info">
-              {d.code} — {d.name}
+              {d.code}
+              {d.emailCode ? ` [${d.emailCode}]` : ''} — {d.name}
             </span>
           ))}
         </div>
@@ -172,9 +186,16 @@ export function BatchesDepartmentsPage() {
             />
             <input
               type="date"
+              title="Academic Start Date"
               value={batchForm.startDate}
               onChange={(e) => setBatchForm({ ...batchForm, startDate: e.target.value })}
               required
+            />
+            <input
+              type="date"
+              title="Academic End Date (optional)"
+              value={batchForm.endDate}
+              onChange={(e) => setBatchForm({ ...batchForm, endDate: e.target.value })}
             />
             <button type="submit" className="btn-primary" disabled={createBatch.isPending}>
               Create Batch
@@ -212,10 +233,12 @@ export function BatchesDepartmentsPage() {
               <thead>
                 <tr>
                   <th>Batch</th>
+                  <th>Academic Dates</th>
                   <th>Dept</th>
                   <th>Students</th>
                   <th>Current Day</th>
                   <th>Future Tasks</th>
+                  <th>Schedule</th>
                   <th>Status</th>
                 </tr>
               </thead>
@@ -223,6 +246,9 @@ export function BatchesDepartmentsPage() {
                 {batchesQuery.data?.data.map((b) => (
                   <tr key={b.id}>
                     <td>{b.name}</td>
+                    <td style={{ fontSize: 12 }}>
+                      {b.startDate} → {b.endDate ?? 'Auto'}
+                    </td>
                     <td>{b.departmentCode}</td>
                     <td>{b.studentCount}</td>
                     <td>
@@ -273,6 +299,9 @@ export function BatchesDepartmentsPage() {
                       >
                         {b.allowFutureTasks ? 'Visible (Enabled)' : 'Locked (Past & Current)'}
                       </button>
+                    </td>
+                    <td>
+                      <StatusBadge value={b.scheduleApprovalStatus ?? 'NONE'} />
                     </td>
                     <td>
                       <StatusBadge value={b.status} />

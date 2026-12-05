@@ -49,7 +49,9 @@ export function StudentContestsPage() {
                 <tr key={c.id}>
                   <td>{c.title}</td>
                   <td>
-                    {c.mediumCount} Medium + {c.hardCount} Hard
+                    {(c.easyCount ?? 0) > 0
+                      ? `${c.easyCount} Easy + ${c.mediumCount} Medium + ${c.hardCount} Hard • ${c.mcqCount ?? 0} MCQs`
+                      : `${c.mediumCount} Medium + ${c.hardCount} Hard`}
                   </td>
                   <td>{new Date(c.startTime).toLocaleString()}</td>
                   <td>{new Date(c.endTime).toLocaleString()}</td>
@@ -82,6 +84,8 @@ export function ContestIdePage() {
   const qc = useQueryClient();
 
   const [selectedQuestionIdx, setSelectedQuestionIdx] = useState(0);
+  const [sectionTab, setSectionTab] = useState<'coding' | 'mcqs'>('coding');
+  const [mcqAnswers, setMcqAnswers] = useState<Record<string, number>>({});
   const [language, setLanguage] = useState<ProgrammingLanguage>(PROGRAMMING_LANGUAGES.PYTHON);
   const [code, setCode] = useState(LANGUAGE_STARTER_CODE.PYTHON);
   const [lastResult, setLastResult] = useState<SubmissionDto | null>(null);
@@ -94,6 +98,14 @@ export function ContestIdePage() {
   const leaderboardQuery = useQuery({
     queryKey: ['contest-leaderboard', id],
     queryFn: () => apiClient.getLeaderboard(id, { page: 1, limit: 20 }),
+  });
+
+  const submitMcqsMutation = useMutation({
+    mutationFn: () => apiClient.submitContestMcqs(id, mcqAnswers),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['student-contest-detail', id] });
+      void qc.invalidateQueries({ queryKey: ['contest-leaderboard', id] });
+    },
   });
 
   const activeQuestion = contestQuery.data?.data.questions[selectedQuestionIdx];
@@ -123,22 +135,93 @@ export function ContestIdePage() {
         <div className="form-grid">
           <Card title={contestQuery.data.data.title}>
             <div className="filter-group" style={{ marginBottom: 14 }}>
-              {contestQuery.data.data.questions.map((q, idx) => (
+              <button
+                type="button"
+                className={sectionTab === 'coding' ? 'btn-primary' : 'btn-secondary'}
+                onClick={() => setSectionTab('coding')}
+              >
+                Part A: Coding Problems ({contestQuery.data.data.questions.length})
+              </button>
+              {(contestQuery.data.data.mcqs?.length ?? 0) > 0 && (
                 <button
-                  key={q.id}
                   type="button"
-                  className={idx === selectedQuestionIdx ? 'btn-primary' : 'btn-secondary'}
-                  onClick={() => {
-                    setSelectedQuestionIdx(idx);
-                    setLastResult(null);
-                  }}
+                  className={sectionTab === 'mcqs' ? 'btn-primary' : 'btn-secondary'}
+                  onClick={() => setSectionTab('mcqs')}
                 >
-                  Q{q.slotOrder}: {q.difficulty}
+                  Part B: Conceptual MCQs ({contestQuery.data.data.mcqs?.length ?? 0})
                 </button>
-              ))}
+              )}
             </div>
 
-            {activeQuestion && (
+            {sectionTab === 'coding' && (
+              <div className="filter-group" style={{ marginBottom: 14 }}>
+                {contestQuery.data.data.questions.map((q, idx) => (
+                  <button
+                    key={q.id}
+                    type="button"
+                    className={idx === selectedQuestionIdx ? 'btn-primary' : 'btn-secondary'}
+                    onClick={() => {
+                      setSelectedQuestionIdx(idx);
+                      setLastResult(null);
+                    }}
+                  >
+                    Q{q.slotOrder}: {q.difficulty}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {sectionTab === 'mcqs' && (
+              <div className="form-grid">
+                {contestQuery.data.data.mcqSubmission && (
+                  <div className="card" style={{ background: '#ecfdf5', borderColor: '#a7f3d0', marginBottom: 0 }}>
+                    <strong>Submitted MCQs:</strong>{' '}
+                    {contestQuery.data.data.mcqSubmission.correctCount} /{' '}
+                    {contestQuery.data.data.mcqSubmission.totalQuestions} correct (MCQ Score:{' '}
+                    {contestQuery.data.data.mcqSubmission.mcqScore})
+                  </div>
+                )}
+                {(contestQuery.data.data.mcqs ?? []).map((m, idx) => (
+                  <div key={m.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 8 }}>
+                    <div style={{ marginBottom: 8 }}>
+                      <strong>MCQ {idx + 1}:</strong> {m.questionText}
+                    </div>
+                    <div className="form-grid" style={{ gap: 6 }}>
+                      {m.options.map((opt, optIdx) => (
+                        <label key={optIdx} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
+                          <input
+                            type="radio"
+                            name={`contest-mcq-${m.id}`}
+                            checked={mcqAnswers[String(m.id)] === optIdx}
+                            onChange={() =>
+                              setMcqAnswers((prev) => ({ ...prev, [String(m.id)]: optIdx }))
+                            }
+                          />
+                          <span>{opt}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+                {submitMcqsMutation.error && (
+                  <div className="error-text">
+                    {submitMcqsMutation.error instanceof Error
+                      ? submitMcqsMutation.error.message
+                      : 'MCQ submission failed'}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={submitMcqsMutation.isPending}
+                  onClick={() => submitMcqsMutation.mutate()}
+                >
+                  {submitMcqsMutation.isPending ? 'Grading MCQs...' : 'Submit Conceptual MCQs'}
+                </button>
+              </div>
+            )}
+
+            {sectionTab === 'coding' && activeQuestion && (
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr', gap: 18 }}>
                 <div>
                   <h3 style={{ marginTop: 0 }}>{activeQuestion.title}</h3>
@@ -231,33 +314,50 @@ export function ContestIdePage() {
             )}
           </Card>
 
-          <Card title="Contest Leaderboard">
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Rank</th>
-                    <th>Roll Number</th>
-                    <th>Student</th>
-                    <th>Solved</th>
-                    <th>Total Score</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {leaderboardQuery.data?.data.map((row) => (
-                    <tr key={row.studentId}>
-                      <td>#{row.rank}</td>
-                      <td>
-                        <code>{row.rollNumber}</code>
-                      </td>
-                      <td>{row.fullName}</td>
-                      <td>{row.solvedCount}</td>
-                      <td>{row.totalScore}</td>
+          <Card title="Contest Leaderboard (Published Next Day — Monday)">
+            {leaderboardQuery.data?.meta && !leaderboardQuery.data.meta.isPublished ? (
+              <p style={{ margin: 0, color: 'var(--text-muted)' }}>
+                {leaderboardQuery.data.meta.message ??
+                  'Leaderboard publishes on Monday following the Sunday contest.'}
+              </p>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Rank</th>
+                      <th>Roll Number</th>
+                      <th>Student</th>
+                      <th>Dept</th>
+                      <th>Coding</th>
+                      <th>MCQs</th>
+                      <th>Total Score</th>
+                      <th>Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {leaderboardQuery.data?.data.map((row) => (
+                      <tr key={row.studentId}>
+                        <td>#{row.rank}</td>
+                        <td>
+                          <code>{row.rollNumber}</code>
+                        </td>
+                        <td>{row.fullName}</td>
+                        <td>{row.departmentCode ?? '—'}</td>
+                        <td>{row.codingScore ?? row.totalScore}</td>
+                        <td>{row.mcqScore ?? 0}</td>
+                        <td>
+                          <strong>{row.totalScore}</strong>
+                        </td>
+                        <td>
+                          <StatusBadge value={row.completionStatus ?? 'IN_PROGRESS'} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </Card>
         </div>
       )}

@@ -545,12 +545,16 @@ export async function commitStudyPlanExcel(
 export async function getStudentRoadmapControl(
   executor: Parameters<typeof queryRows>[0],
   studentId: number,
-): Promise<{ currentAcademicDay: number; allowFutureTasks: boolean }> {
+): Promise<{ currentAcademicDay: number; allowFutureTasks: boolean; scheduleApprovalStatus: string }> {
   const rows = await queryRows<
-    RowDataPacket & { current_academic_day: number; allow_future_tasks: number }
+    RowDataPacket & {
+      current_academic_day: number;
+      allow_future_tasks: number;
+      schedule_approval_status: string;
+    }
   >(
     executor,
-    `SELECT b.current_academic_day, b.allow_future_tasks
+    `SELECT b.current_academic_day, b.allow_future_tasks, b.schedule_approval_status
      FROM student_batch_assignments sba
      INNER JOIN batches b ON b.id = sba.batch_id AND b.deleted_at IS NULL
      WHERE sba.student_id = ? AND sba.is_current = 1
@@ -560,6 +564,7 @@ export async function getStudentRoadmapControl(
   return {
     currentAcademicDay: Number(rows[0]?.current_academic_day ?? 1),
     allowFutureTasks: Boolean(rows[0]?.allow_future_tasks),
+    scheduleApprovalStatus: String(rows[0]?.schedule_approval_status ?? 'NONE'),
   };
 }
 
@@ -592,6 +597,11 @@ export async function listStudentStudyPlan(studentId: number, rawQuery: unknown)
 
   const conditions = ['ssp.student_id = ?'];
   const values: unknown[] = [studentId];
+
+  // Unapproved master-timetable schedules stay hidden from students until approved & published
+  if (!['NONE', 'APPROVED', 'PUBLISHED'].includes(control.scheduleApprovalStatus)) {
+    conditions.push('ssp.master_import_id IS NULL');
+  }
 
   if (!control.allowFutureTasks) {
     conditions.push('ssp.academic_day_number <= ?');

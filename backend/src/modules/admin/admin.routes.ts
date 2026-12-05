@@ -2,6 +2,9 @@ import { Router } from 'express';
 import { RowDataPacket } from 'mysql2/promise';
 import { ROLES } from '@nec-elite/constants';
 import {
+  addCollegeScheduleItemSchema,
+  approvePendingStudentsSchema,
+  batchScheduleApprovalSchema,
   contestApprovalSchema,
   createActivitySchema,
   createBatchSchema,
@@ -9,13 +12,19 @@ import {
   createDepartmentSchema,
   createStudentSchema,
   createTimetableEntrySchema,
+  editCollegeScheduleItemSchema,
+  editHomeStudyTaskSchema,
   generateAiQuestionsSchema,
   generateContestSchema,
   globalFutureTasksToggleSchema,
   holidayConfigSchema,
+  moveScheduleItemSchema,
+  rescheduleAssessmentSchema,
   resetStudentPasswordSchema,
   reviewQuestionSchema,
+  sendAdminFeedbackSchema,
   sendNotificationSchema,
+  swapScheduleDaysSchema,
   updateBatchSchema,
   updateCoordinatorSchema,
   updateStudentSchema,
@@ -43,6 +52,11 @@ import {
   publishContest,
   reviewContest,
 } from '../contests/contests.service';
+import {
+  getAdminContestAnalysis,
+  listAdminFeedbackHistory,
+  sendAdminFeedback,
+} from '../feedback/feedback.service';
 import { sendBatchNotification } from '../notifications/notifications.service';
 import {
   generateAiQuestions,
@@ -50,12 +64,24 @@ import {
   reviewAiQuestion,
 } from '../questions/questions.service';
 import {
+  approvePendingStudents,
   createStudentWithBatch,
   listStudents,
   resetStudentPassword,
   softDeleteStudent,
   updateStudent,
 } from '../students/students.service';
+import {
+  addCollegeScheduleItem,
+  approveAndPublishBatchSchedule,
+  deleteCollegeScheduleItem,
+  editCollegeScheduleItem,
+  editHomeStudyTask,
+  getBatchScheduleOverview,
+  moveCollegeScheduleItem,
+  rescheduleAssessment,
+  swapScheduleDays,
+} from '../study-plan/schedule-management.service';
 import {
   createLearningActivity,
   createTimetableEntry,
@@ -253,6 +279,140 @@ adminRouter.post(
   }),
 );
 
+adminRouter.post(
+  '/students/approve-pending',
+  validateBody(approvePendingStudentsSchema),
+  asyncHandler(async (req, res) => {
+    const data = await approvePendingStudents(req.user!, req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+// Automated Batch Schedule Management (Day 1..N, Week, Course, Dept, Assessments, Contests, Home Study, Swaps & Edits)
+adminRouter.get(
+  '/schedule/:batchId',
+  asyncHandler(async (req, res) => {
+    const data = await getBatchScheduleOverview(req.user!, Number(req.params.batchId), {
+      departmentId: req.query.departmentId ? Number(req.query.departmentId) : undefined,
+      academicDay: req.query.academicDay ? Number(req.query.academicDay) : undefined,
+    });
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.patch(
+  '/schedule/college-items/:itemId',
+  validateBody(editCollegeScheduleItemSchema),
+  asyncHandler(async (req, res) => {
+    const data = await editCollegeScheduleItem(
+      req.user!,
+      Number(req.params.itemId),
+      req.body,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.post(
+  '/schedule/:batchId/college-items',
+  validateBody(addCollegeScheduleItemSchema),
+  asyncHandler(async (req, res) => {
+    const data = await addCollegeScheduleItem(
+      req.user!,
+      Number(req.params.batchId),
+      req.body,
+      req.ip ?? null,
+    );
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+adminRouter.delete(
+  '/schedule/college-items/:itemId',
+  asyncHandler(async (req, res) => {
+    const reason = String((req.body as { reason?: string })?.reason ?? 'Removed by administrator');
+    const data = await deleteCollegeScheduleItem(
+      req.user!,
+      Number(req.params.itemId),
+      reason,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.post(
+  '/schedule/college-items/:itemId/move',
+  validateBody(moveScheduleItemSchema),
+  asyncHandler(async (req, res) => {
+    const data = await moveCollegeScheduleItem(
+      req.user!,
+      Number(req.params.itemId),
+      Number(req.body.targetDayNumber),
+      String(req.body.reason),
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.post(
+  '/schedule/:batchId/swap-days',
+  validateBody(swapScheduleDaysSchema),
+  asyncHandler(async (req, res) => {
+    const data = await swapScheduleDays(
+      req.user!,
+      Number(req.params.batchId),
+      req.body,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.patch(
+  '/schedule/home-tasks/:taskId',
+  validateBody(editHomeStudyTaskSchema),
+  asyncHandler(async (req, res) => {
+    const data = await editHomeStudyTask(
+      req.user!,
+      Number(req.params.taskId),
+      req.body,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.patch(
+  '/schedule/assessments/:assessmentId/reschedule',
+  validateBody(rescheduleAssessmentSchema),
+  asyncHandler(async (req, res) => {
+    const data = await rescheduleAssessment(
+      req.user!,
+      Number(req.params.assessmentId),
+      req.body,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.post(
+  '/schedule/:batchId/approve-publish',
+  validateBody(batchScheduleApprovalSchema),
+  asyncHandler(async (req, res) => {
+    const data = await approveAndPublishBatchSchedule(
+      req.user!,
+      Number(req.params.batchId),
+      req.body,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
 // Calendar & Timetable
 adminRouter.get(
   '/calendar/holidays',
@@ -434,5 +594,31 @@ adminRouter.get(
        ORDER BY b.id DESC`,
     );
     res.json({ success: true, data: batchStats });
+  }),
+);
+
+// Contest Result Analysis & Targeted Feedback (Individual / Batch / Department)
+adminRouter.get(
+  '/contests/:contestId/analysis',
+  asyncHandler(async (req, res) => {
+    const data = await getAdminContestAnalysis(Number(req.params.contestId));
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.post(
+  '/feedback',
+  validateBody(sendAdminFeedbackSchema),
+  asyncHandler(async (req, res) => {
+    const data = await sendAdminFeedback(req.user!, req.body, req.ip ?? null);
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+adminRouter.get(
+  '/feedback',
+  asyncHandler(async (req, res) => {
+    const result = await listAdminFeedbackHistory(req.query);
+    res.json({ success: true, ...result });
   }),
 );

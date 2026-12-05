@@ -2,11 +2,20 @@ import { Router } from 'express';
 import { RowDataPacket } from 'mysql2/promise';
 import { ROLES } from '@nec-elite/constants';
 import {
+  addCollegeScheduleItemSchema,
+  approvePendingStudentsSchema,
+  batchScheduleApprovalSchema,
+  contestApprovalSchema,
   createActivitySchema,
   createStudentSchema,
   createTimetableEntrySchema,
+  editCollegeScheduleItemSchema,
+  editHomeStudyTaskSchema,
   holidayConfigSchema,
+  moveScheduleItemSchema,
+  rescheduleAssessmentSchema,
   sendNotificationSchema,
+  swapScheduleDaysSchema,
   updateStudentSchema,
   updateTimetableEntrySchema,
 } from '@nec-elite/validation';
@@ -19,12 +28,25 @@ import {
 } from '../../middleware/auth';
 import { asyncHandler, ValidationError } from '../../utils/errors';
 import { listBatches } from '../academic/academic.service';
+import { listContests, publishContest, reviewContest } from '../contests/contests.service';
 import { sendBatchNotification } from '../notifications/notifications.service';
 import {
+  approvePendingStudents,
   createStudentWithBatch,
   listStudents,
   updateStudent,
 } from '../students/students.service';
+import {
+  addCollegeScheduleItem,
+  approveAndPublishBatchSchedule,
+  deleteCollegeScheduleItem,
+  editCollegeScheduleItem,
+  editHomeStudyTask,
+  getBatchScheduleOverview,
+  moveCollegeScheduleItem,
+  rescheduleAssessment,
+  swapScheduleDays,
+} from '../study-plan/schedule-management.service';
 import {
   createLearningActivity,
   createTimetableEntry,
@@ -98,6 +120,140 @@ coordinatorRouter.patch(
   validateBody(updateStudentSchema),
   asyncHandler(async (req, res) => {
     const data = await updateStudent(req.user!, Number(req.params.id), req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+coordinatorRouter.post(
+  '/students/approve-pending',
+  validateBody(approvePendingStudentsSchema),
+  asyncHandler(async (req, res) => {
+    const data = await approvePendingStudents(req.user!, req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+// Coordinator Automated Schedule Management (scoped to assigned batches)
+coordinatorRouter.get(
+  '/schedule/:batchId',
+  asyncHandler(async (req, res) => {
+    const data = await getBatchScheduleOverview(req.user!, Number(req.params.batchId), {
+      departmentId: req.query.departmentId ? Number(req.query.departmentId) : undefined,
+      academicDay: req.query.academicDay ? Number(req.query.academicDay) : undefined,
+    });
+    res.json({ success: true, data });
+  }),
+);
+
+coordinatorRouter.patch(
+  '/schedule/college-items/:itemId',
+  validateBody(editCollegeScheduleItemSchema),
+  asyncHandler(async (req, res) => {
+    const data = await editCollegeScheduleItem(
+      req.user!,
+      Number(req.params.itemId),
+      req.body,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+coordinatorRouter.post(
+  '/schedule/:batchId/college-items',
+  validateBody(addCollegeScheduleItemSchema),
+  asyncHandler(async (req, res) => {
+    const data = await addCollegeScheduleItem(
+      req.user!,
+      Number(req.params.batchId),
+      req.body,
+      req.ip ?? null,
+    );
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+coordinatorRouter.delete(
+  '/schedule/college-items/:itemId',
+  asyncHandler(async (req, res) => {
+    const reason = String((req.body as { reason?: string })?.reason ?? 'Removed by coordinator');
+    const data = await deleteCollegeScheduleItem(
+      req.user!,
+      Number(req.params.itemId),
+      reason,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+coordinatorRouter.post(
+  '/schedule/college-items/:itemId/move',
+  validateBody(moveScheduleItemSchema),
+  asyncHandler(async (req, res) => {
+    const data = await moveCollegeScheduleItem(
+      req.user!,
+      Number(req.params.itemId),
+      Number(req.body.targetDayNumber),
+      String(req.body.reason),
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+coordinatorRouter.post(
+  '/schedule/:batchId/swap-days',
+  validateBody(swapScheduleDaysSchema),
+  asyncHandler(async (req, res) => {
+    const data = await swapScheduleDays(
+      req.user!,
+      Number(req.params.batchId),
+      req.body,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+coordinatorRouter.patch(
+  '/schedule/home-tasks/:taskId',
+  validateBody(editHomeStudyTaskSchema),
+  asyncHandler(async (req, res) => {
+    const data = await editHomeStudyTask(
+      req.user!,
+      Number(req.params.taskId),
+      req.body,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+coordinatorRouter.patch(
+  '/schedule/assessments/:assessmentId/reschedule',
+  validateBody(rescheduleAssessmentSchema),
+  asyncHandler(async (req, res) => {
+    const data = await rescheduleAssessment(
+      req.user!,
+      Number(req.params.assessmentId),
+      req.body,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+coordinatorRouter.post(
+  '/schedule/:batchId/approve-publish',
+  validateBody(batchScheduleApprovalSchema),
+  asyncHandler(async (req, res) => {
+    const data = await approveAndPublishBatchSchedule(
+      req.user!,
+      Number(req.params.batchId),
+      req.body,
+      req.ip ?? null,
+    );
     res.json({ success: true, data });
   }),
 );
@@ -215,5 +371,35 @@ coordinatorRouter.get(
       batchIds,
     );
     res.json({ success: true, data: rows });
+  }),
+);
+
+// Weekly Contest Review & Publish (Coordinator scoped to assigned batches)
+coordinatorRouter.get(
+  '/contests',
+  asyncHandler(async (req, res) => {
+    const result = await listContests(req.user!, req.query);
+    res.json({ success: true, ...result });
+  }),
+);
+
+coordinatorRouter.patch(
+  '/contests/:id/review',
+  validateBody(contestApprovalSchema),
+  asyncHandler(async (req, res) => {
+    const data = await reviewContest(req.user!, Number(req.params.id), req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+coordinatorRouter.post(
+  '/contests/:id/publish',
+  asyncHandler(async (req, res) => {
+    const version = Number((req.body as { version?: number }).version);
+    if (!Number.isInteger(version) || version <= 0) {
+      throw new ValidationError('Valid version number is required');
+    }
+    const data = await publishContest(req.user!, Number(req.params.id), version, req.ip ?? null);
+    res.json({ success: true, data });
   }),
 );

@@ -11,9 +11,28 @@ import { apiClient } from '../../services/api';
 
 export function StudentRoadmapPage() {
   const qc = useQueryClient();
+  const [activeTab, setActiveTab] = useState<'college' | 'home' | 'syllabus'>('college');
+  const [selectedDay, setSelectedDay] = useState<number | ''>('');
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [search, setSearch] = useState('');
+
+  const collegeQuery = useQuery({
+    queryKey: ['student-college-schedule', selectedDay, statusFilter],
+    queryFn: () =>
+      apiClient.getStudentCollegeSchedule({
+        academicDay: selectedDay || undefined,
+        status: statusFilter || undefined,
+      }),
+  });
+
+  const homeQuery = useQuery({
+    queryKey: ['student-home-study-plan', selectedDay],
+    queryFn: () =>
+      apiClient.getStudentHomeStudyPlan({
+        academicDay: selectedDay || undefined,
+      }),
+  });
 
   const studyPlanQuery = useQuery({
     queryKey: ['student-study-plan', page, statusFilter, search],
@@ -29,6 +48,24 @@ export function StudentRoadmapPage() {
   const roadmapQuery = useQuery({
     queryKey: ['student-roadmap'],
     queryFn: () => apiClient.getStudentRoadmap(),
+  });
+
+  const toggleCollegeMutation = useMutation({
+    mutationFn: (vars: { itemId: number; status: 'PENDING' | 'COMPLETED' }) =>
+      apiClient.toggleCollegeScheduleStatus(vars.itemId, vars.status),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['student-college-schedule'] });
+      void qc.invalidateQueries({ queryKey: ['student-dashboard'] });
+    },
+  });
+
+  const toggleHomeMutation = useMutation({
+    mutationFn: (vars: { taskId: number; status: 'PENDING' | 'COMPLETED' }) =>
+      apiClient.toggleHomeStudyTaskStatus(vars.taskId, vars.status),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['student-home-study-plan'] });
+      void qc.invalidateQueries({ queryKey: ['student-dashboard'] });
+    },
   });
 
   const toggleTaskMutation = useMutation({
@@ -49,9 +86,248 @@ export function StudentRoadmapPage() {
   });
 
   const roadmapMeta = studyPlanQuery.data?.meta;
+  const collegeMeta = collegeQuery.data?.data.meta;
+
+  const renderResourceLinks = (
+    resources: Array<{
+      resourceType: string;
+      title: string;
+      url: string | null;
+      linkAvailable: boolean;
+      companyTags?: string | null;
+    }>,
+  ) => {
+    if (!resources || resources.length === 0) return null;
+    return (
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+        {resources.map((r, idx) =>
+          r.url && r.linkAvailable ? (
+            <a
+              key={idx}
+              href={r.url}
+              target="_blank"
+              rel="noreferrer"
+              className="badge badge-info"
+              style={{ textDecoration: 'none' }}
+            >
+              {r.title} ↗
+            </a>
+          ) : (
+            <span
+              key={idx}
+              className="badge badge-warning"
+              title="Direct URL unavailable — open platform manually"
+            >
+              {r.title} (Link unavailable)
+            </span>
+          ),
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="form-grid">
+      <Card
+        title="Automated Learning Schedule & Home Study Plan"
+        actions={
+          <div className="filter-group">
+            <span className="badge badge-info">
+              Current Day: Day {collegeMeta?.currentAcademicDay ?? roadmapMeta?.currentAcademicDay ?? 1}
+            </span>
+            <StatusBadge
+              value={
+                (collegeMeta?.allowFutureTasks ?? roadmapMeta?.allowFutureTasks)
+                  ? 'FUTURE UNLOCKED'
+                  : 'PAST & CURRENT ONLY'
+              }
+            />
+          </div>
+        }
+      >
+        <div className="toolbar" style={{ marginBottom: 0 }}>
+          <div className="filter-group">
+            <button
+              type="button"
+              className={activeTab === 'college' ? 'btn-primary' : 'btn-secondary'}
+              onClick={() => setActiveTab('college')}
+            >
+              In-College Schedule (9:15 AM – 5:15 PM)
+            </button>
+            <button
+              type="button"
+              className={activeTab === 'home' ? 'btn-primary' : 'btn-secondary'}
+              onClick={() => setActiveTab('home')}
+            >
+              Home Study Plan (5–6 Hours)
+            </button>
+            <button
+              type="button"
+              className={activeTab === 'syllabus' ? 'btn-primary' : 'btn-secondary'}
+              onClick={() => setActiveTab('syllabus')}
+            >
+              Day-Wise Syllabus Tasks
+            </button>
+          </div>
+          <div className="filter-group">
+            <input
+              type="number"
+              min={1}
+              max={120}
+              placeholder="Filter Day #"
+              value={selectedDay}
+              onChange={(e) => setSelectedDay(e.target.value ? Number(e.target.value) : '')}
+              style={{ width: 120 }}
+            />
+          </div>
+        </div>
+      </Card>
+
+      {activeTab === 'college' && (
+        <Card title="1. In-College Learning Schedule (9:15 AM – 5:15 PM • Lunch Break 12:50 PM – 1:50 PM)">
+          <StateView
+            loading={collegeQuery.isLoading}
+            error={collegeQuery.error}
+            empty={(collegeQuery.data?.data.items ?? []).length === 0}
+            emptyMessage="No In-College schedule items generated yet."
+          >
+            <div className="form-grid">
+              {(collegeQuery.data?.data.items ?? []).map((item) => {
+                const isDone = item.status === 'COMPLETED';
+                return (
+                  <div
+                    key={item.id}
+                    style={{
+                      padding: 12,
+                      border: '1px solid var(--border)',
+                      borderRadius: 8,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      alignItems: 'flex-start',
+                    }}
+                  >
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 4 }}>
+                        <strong>Day {item.academicDayNumber}</strong> ({item.scheduledDate}) •{' '}
+                        <code>
+                          {item.startTime} – {item.endTime}
+                        </code>{' '}
+                        • <StatusBadge value={item.itemType} />
+                      </div>
+                      <div style={{ fontWeight: 700 }}>{item.title}</div>
+                      {item.description && (
+                        <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
+                          {item.description}
+                        </div>
+                      )}
+                      {renderResourceLinks(item.resources)}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-end' }}>
+                      <StatusBadge value={item.status} />
+                      <button
+                        type="button"
+                        className={isDone ? 'btn-secondary btn-sm' : 'btn-primary btn-sm'}
+                        onClick={() =>
+                          toggleCollegeMutation.mutate({
+                            itemId: item.id,
+                            status: isDone ? 'PENDING' : 'COMPLETED',
+                          })
+                        }
+                      >
+                        {isDone ? 'Undo' : 'Mark Done'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </StateView>
+        </Card>
+      )}
+
+      {activeTab === 'home' && (
+        <Card title="2. Home Study Plan (5–6 Hours Daily — Reinforcing College Topics)">
+          <StateView
+            loading={homeQuery.isLoading}
+            error={homeQuery.error}
+            empty={(homeQuery.data?.data.plans ?? []).length === 0}
+            emptyMessage="No Home Study Plan generated yet."
+          >
+            <div className="form-grid">
+              {(homeQuery.data?.data.plans ?? []).map((plan) => (
+                <div
+                  key={plan.id}
+                  className="card"
+                  style={{ marginBottom: 0, borderColor: '#bfdbfe' }}
+                >
+                  <div className="toolbar" style={{ marginBottom: 10 }}>
+                    <div>
+                      <strong>
+                        Day {plan.academicDayNumber} ({plan.scheduledDate})
+                      </strong>{' '}
+                      • Total: <strong>{Math.round((plan.totalMinutes / 60) * 10) / 10} hrs</strong> (
+                      {plan.totalMinutes} min)
+                    </div>
+                    <span className="badge badge-info">
+                      Topics: {plan.syllabusTopics.slice(0, 2).join(', ')}
+                    </span>
+                  </div>
+                  <div className="form-grid">
+                    {plan.tasks.map((task) => {
+                      const isDone = task.status === 'COMPLETED';
+                      return (
+                        <div
+                          key={task.id}
+                          style={{
+                            padding: 10,
+                            border: '1px solid var(--border)',
+                            borderRadius: 8,
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            gap: 12,
+                          }}
+                        >
+                          <div style={{ flex: 1 }}>
+                            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 4 }}>
+                              <StatusBadge value={task.taskType} /> • {task.durationMinutes} min •{' '}
+                              <span className="badge badge-info">{task.sourceTag}</span>
+                            </div>
+                            <div style={{ fontWeight: 700 }}>{task.title}</div>
+                            {task.description && (
+                              <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
+                                {task.description}
+                              </div>
+                            )}
+                            {renderResourceLinks(task.resources)}
+                          </div>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-end' }}>
+                            <StatusBadge value={task.status} />
+                            <button
+                              type="button"
+                              className={isDone ? 'btn-secondary btn-sm' : 'btn-primary btn-sm'}
+                              onClick={() =>
+                                toggleHomeMutation.mutate({
+                                  taskId: task.id,
+                                  status: isDone ? 'PENDING' : 'COMPLETED',
+                                })
+                              }
+                            >
+                              {isDone ? 'Undo' : 'Complete'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </StateView>
+        </Card>
+      )}
+
+      {activeTab === 'syllabus' && (
       <Card
         title="My Personalized Day-Wise Study Plan"
         actions={
@@ -196,6 +472,7 @@ export function StudentRoadmapPage() {
           <PaginationControls pagination={studyPlanQuery.data?.pagination} onPageChange={setPage} />
         </StateView>
       </Card>
+      )}
 
       <Card title="Batch Academic Timetable">
         <StateView

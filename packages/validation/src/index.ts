@@ -68,6 +68,7 @@ export const updateCoordinatorSchema = z.object({
 
 export const createDepartmentSchema = z.object({
   code: z.string().trim().min(2).max(16).toUpperCase(),
+  emailCode: z.string().trim().max(32).optional().nullable(),
   name: z.string().trim().min(2).max(120),
 });
 
@@ -137,8 +138,20 @@ export const updateStudentSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
   phone: z.string().trim().max(20).nullable().optional(),
   batchId: z.number().int().positive().optional(),
-  status: z.enum([USER_STATUS.ACTIVE, USER_STATUS.INACTIVE, USER_STATUS.LOCKED]).optional(),
+  status: z
+    .enum([
+      USER_STATUS.PENDING_APPROVAL,
+      USER_STATUS.ACTIVE,
+      USER_STATUS.INACTIVE,
+      USER_STATUS.LOCKED,
+    ])
+    .optional(),
   version: z.number().int().positive(),
+});
+
+export const approvePendingStudentsSchema = z.object({
+  batchId: z.number().int().positive().optional(),
+  studentIds: z.array(z.number().int().positive()).optional(),
 });
 
 export const studentSelfProfileUpdateSchema = z.object({
@@ -236,6 +249,46 @@ export const reviewQuestionSchema = z.object({
   reviewNotes: z.string().trim().max(500).optional(),
 });
 
+export const submitAssessmentSchema = z.object({
+  mcqAnswers: z.record(z.string(), z.number().int().min(0).max(5)).optional().default({}),
+  codingAnswers: z
+    .array(
+      z.object({
+        questionId: z.number().int().positive(),
+        language: z.enum([
+          PROGRAMMING_LANGUAGES.JAVA,
+          PROGRAMMING_LANGUAGES.PYTHON,
+          PROGRAMMING_LANGUAGES.CPP,
+        ]),
+        sourceCode: z.string().min(1).max(100_000),
+      }),
+    )
+    .optional()
+    .default([]),
+});
+
+export const submitContestMcqSchema = z.object({
+  answers: z.record(z.string(), z.number().int().min(0).max(5)),
+});
+
+export const sendAdminFeedbackSchema = z
+  .object({
+    targetScope: z.enum(['INDIVIDUAL', 'BATCH', 'DEPARTMENT']),
+    batchId: z.number().int().positive().nullable().optional(),
+    departmentId: z.number().int().positive().nullable().optional(),
+    studentId: z.number().int().positive().nullable().optional(),
+    contestId: z.number().int().positive().nullable().optional(),
+    title: z.string().trim().min(2).max(160),
+    message: z.string().trim().min(2).max(2000),
+  })
+  .refine(
+    (v) =>
+      (v.targetScope === 'INDIVIDUAL' && Boolean(v.studentId)) ||
+      (v.targetScope === 'BATCH' && Boolean(v.batchId)) ||
+      (v.targetScope === 'DEPARTMENT' && Boolean(v.departmentId)),
+    { message: 'Target recipient (studentId, batchId, or departmentId) is required for the selected scope' },
+  );
+
 export const generateContestSchema = z.object({
   batchId: z.number().int().positive(),
   title: z.string().trim().min(3).max(160),
@@ -266,4 +319,101 @@ export const sendNotificationSchema = z.object({
   title: z.string().trim().min(2).max(160),
   message: z.string().trim().min(2).max(2000),
   category: z.string().trim().min(2).max(40).default('ANNOUNCEMENT'),
+});
+
+export const editCollegeScheduleItemSchema = z.object({
+  title: z.string().trim().min(2).max(220).optional(),
+  description: z.string().trim().max(4000).nullable().optional(),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  durationMinutes: z.number().int().min(5).max(480).optional(),
+  slotOrder: z.number().int().min(1).max(30).optional(),
+  itemType: z
+    .enum([
+      'ONLINE_COURSE',
+      'TOPIC_LEARNING',
+      'CODING_PRACTICE',
+      'COMPANY_PROBLEM',
+      'PRACTICAL',
+      'ASSESSMENT',
+      'APTITUDE',
+    ])
+    .optional(),
+  resources: z
+    .array(
+      z.object({
+        resourceType: z.string().trim().min(1).max(32),
+        title: z.string().trim().min(1).max(255),
+        externalId: z.string().nullable().optional(),
+        url: z.string().nullable().optional(),
+        linkAvailable: z.boolean().optional().default(false),
+        topicHint: z.string().nullable().optional(),
+        companyTags: z.string().nullable().optional(),
+        difficultyHint: z.string().optional(),
+      }),
+    )
+    .optional(),
+  reason: z.string().trim().min(3).max(300),
+});
+
+export const addCollegeScheduleItemSchema = z.object({
+  departmentId: z.number().int().positive(),
+  academicDayNumber: z.number().int().positive(),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/),
+  durationMinutes: z.number().int().min(5).max(480),
+  itemType: z.enum([
+    'ONLINE_COURSE',
+    'TOPIC_LEARNING',
+    'CODING_PRACTICE',
+    'COMPANY_PROBLEM',
+    'PRACTICAL',
+    'ASSESSMENT',
+    'APTITUDE',
+  ]),
+  title: z.string().trim().min(2).max(220),
+  description: z.string().trim().max(4000).nullable().optional(),
+  reason: z.string().trim().min(3).max(300),
+});
+
+export const moveScheduleItemSchema = z.object({
+  targetDayNumber: z.number().int().positive(),
+  reason: z.string().trim().min(3).max(300),
+});
+
+export const swapScheduleDaysSchema = z.object({
+  departmentId: z.number().int().positive(),
+  dayA: z.number().int().positive(),
+  dayB: z.number().int().positive(),
+  reason: z.string().trim().min(3).max(300),
+});
+
+export const editHomeStudyTaskSchema = z.object({
+  title: z.string().trim().min(2).max(220).optional(),
+  description: z.string().trim().max(4000).nullable().optional(),
+  durationMinutes: z.number().int().min(5).max(480).optional(),
+  taskType: z
+    .enum([
+      'REVISION',
+      'ONLINE_RESOURCE',
+      'CODING_PROBLEM',
+      'COMPANY_PROBLEM',
+      'CONCEPTUAL_MCQ',
+      'PRACTICE',
+    ])
+    .optional(),
+  reason: z.string().trim().min(3).max(300),
+});
+
+export const rescheduleAssessmentSchema = z.object({
+  academicDayNumber: z.number().int().positive(),
+  durationMinutes: z.number().int().min(10).max(300).optional(),
+  proctoringMode: z.string().trim().max(255).nullable().optional(),
+  reason: z.string().trim().min(3).max(300),
+});
+
+export const batchScheduleApprovalSchema = z.object({
+  reason: z.string().trim().max(300).optional(),
+  approveContestsToo: z.boolean().optional().default(true),
+  activatePendingStudentsToo: z.boolean().optional().default(true),
 });

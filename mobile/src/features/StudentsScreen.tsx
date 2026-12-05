@@ -16,17 +16,8 @@ export function StudentsScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordina
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
-  const [showAdd, setShowAdd] = useState(false);
-  const [rollNumber, setRollNumber] = useState('');
-  const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
-  const [selectedBatchId, setSelectedBatchId] = useState<number | null>(null);
+  const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
   const [issuedCred, setIssuedCred] = useState<IssuedStudentCredentialDto | null>(null);
-
-  const batchesQuery = useQuery({
-    queryKey: ['mobile-batches', rolePrefix],
-    queryFn: () => mobileApiClient.listBatches(rolePrefix, { page: 1, limit: 50 }),
-  });
 
   const studentsQuery = useQuery({
     queryKey: ['mobile-students', rolePrefix, page, search],
@@ -38,28 +29,11 @@ export function StudentsScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordina
       }),
   });
 
-  const createMutation = useMutation({
-    mutationFn: () => {
-      const batch =
-        batchesQuery.data?.data.find((b) => b.id === selectedBatchId) ??
-        batchesQuery.data?.data[0];
-      if (!batch) throw new Error('Create or assign a batch first');
-      return mobileApiClient.createStudent(rolePrefix, {
-        rollNumber,
-        fullName,
-        email,
-        departmentId: batch.departmentId,
-        batchId: batch.id,
-      });
-    },
+  const approvePendingMutation = useMutation({
+    mutationFn: (vars: { studentIds?: number[] }) =>
+      mobileApiClient.approvePendingStudents(rolePrefix, vars),
     onSuccess: (res) => {
-      setShowAdd(false);
-      setRollNumber('');
-      setFullName('');
-      setEmail('');
-      if (res.data.issuedCredential) {
-        setIssuedCred(res.data.issuedCredential);
-      }
+      setApprovalNotice(`Activated ${res.data.activatedCount} pending student account(s).`);
       void qc.invalidateQueries({ queryKey: ['mobile-students'] });
     },
   });
@@ -74,7 +48,7 @@ export function StudentsScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordina
       refreshing={studentsQuery.isRefetching}
       onRefresh={() => void studentsQuery.refetch()}
     >
-      <MobileCard title="Students Directory">
+      <MobileCard title="Students Directory (Excel-Imported)">
         <TextInput
           style={styles.input}
           placeholder="Search name, email, or roll number..."
@@ -85,10 +59,13 @@ export function StudentsScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordina
           }}
         />
         <PrimaryButton
-          label={showAdd ? 'Cancel' : '+ Add Student'}
-          variant={showAdd ? 'secondary' : 'primary'}
-          onPress={() => setShowAdd((v) => !v)}
+          label={approvePendingMutation.isPending ? 'Approving...' : 'Approve Pending Students'}
+          onPress={() => approvePendingMutation.mutate({})}
+          disabled={approvePendingMutation.isPending}
         />
+        {approvalNotice && (
+          <Text style={{ color: '#047857', fontSize: 12 }}>{approvalNotice}</Text>
+        )}
       </MobileCard>
 
       {issuedCred && (
@@ -102,52 +79,6 @@ export function StudentsScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordina
         </MobileCard>
       )}
 
-      {showAdd && (
-        <MobileCard title="New Student">
-          <TextInput
-            style={styles.input}
-            placeholder="Roll Number (e.g. 00245)"
-            value={rollNumber}
-            onChangeText={setRollNumber}
-          />
-          <TextInput
-            style={styles.input}
-            placeholder="Full Name"
-            value={fullName}
-            onChangeText={setFullName}
-          />
-          <TextInput
-            style={styles.input}
-            placeholder="Email"
-            autoCapitalize="none"
-            keyboardType="email-address"
-            value={email}
-            onChangeText={setEmail}
-          />
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-            {batchesQuery.data?.data.map((b) => (
-              <PrimaryButton
-                key={b.id}
-                label={b.name}
-                variant={selectedBatchId === b.id ? 'primary' : 'secondary'}
-                onPress={() => setSelectedBatchId(b.id)}
-              />
-            ))}
-          </View>
-          {createMutation.error && (
-            <Text style={{ color: '#b91c1c' }}>
-              {createMutation.error instanceof Error
-                ? createMutation.error.message
-                : 'Failed to create student'}
-            </Text>
-          )}
-          <PrimaryButton
-            label={createMutation.isPending ? 'Saving...' : 'Create Student'}
-            onPress={() => createMutation.mutate()}
-          />
-        </MobileCard>
-      )}
-
       <MobileStateView
         loading={studentsQuery.isLoading}
         error={studentsQuery.error}
@@ -155,19 +86,30 @@ export function StudentsScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordina
       >
         {studentsQuery.data?.data.map((s) => (
           <MobileCard key={s.id} title={s.fullName} subtitle={`${s.rollNumber} • ${s.email}`}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
               <Text style={{ color: '#475569', fontSize: 13 }}>
                 {s.departmentCode} • {s.batchName ?? 'Unassigned'}
               </Text>
-              <MobileBadge value={s.status} />
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                {s.isTestAccount && <MobileBadge value="TEST" />}
+                <MobileBadge value={s.status} />
+              </View>
             </View>
-            {rolePrefix === 'admin' && (
-              <PrimaryButton
-                label="Reset Password"
-                variant="secondary"
-                onPress={() => resetPwdMutation.mutate(s.id)}
-              />
-            )}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {s.status === 'PENDING_APPROVAL' && (
+                <PrimaryButton
+                  label="Approve & Activate"
+                  onPress={() => approvePendingMutation.mutate({ studentIds: [s.id] })}
+                />
+              )}
+              {rolePrefix === 'admin' && (
+                <PrimaryButton
+                  label="Reset Password"
+                  variant="secondary"
+                  onPress={() => resetPwdMutation.mutate(s.id)}
+                />
+              )}
+            </View>
           </MobileCard>
         ))}
         <MobilePagination pagination={studentsQuery.data?.pagination} onPageChange={setPage} />

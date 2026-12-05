@@ -1,12 +1,16 @@
 import type {
+  AdminFeedbackDto,
   AdminQuestionDto,
   ApiErrorResponse,
   ApiSuccessResponse,
+  AssessmentDetailDto,
+  AssessmentSummaryDto,
   AuditLogDto,
   AuthTokens,
   AuthUser,
   BadgeDto,
   BatchDto,
+  CollegeScheduleItemDto,
   ContestDetailForStudentDto,
   ContestDto,
   CoordinatorDto,
@@ -16,6 +20,7 @@ import type {
   ExcelStageResponse,
   ForgotPasswordResponseDto,
   HolidayConfigDto,
+  HomeStudyPlanDto,
   IssuedStudentCredentialDto,
   LeaderboardEntryDto,
   LoginResponseData,
@@ -289,7 +294,7 @@ export class NecEliteApiClient {
     );
   }
 
-  createDepartment(body: { code: string; name: string }) {
+  createDepartment(body: { code: string; emailCode?: string | null; name: string }) {
     return this.request<ApiSuccessResponse<DepartmentDto>>('/api/v1/admin/departments', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -374,6 +379,19 @@ export class NecEliteApiClient {
       {
         method: 'POST',
         body: JSON.stringify(password ? { password } : {}),
+      },
+    );
+  }
+
+  approvePendingStudents(
+    rolePrefix: 'admin' | 'coordinator',
+    body: { batchId?: number; studentIds?: number[] },
+  ) {
+    return this.request<ApiSuccessResponse<{ activatedCount: number }>>(
+      `/api/v1/${rolePrefix}/students/approve-pending`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
       },
     );
   }
@@ -499,11 +517,132 @@ export class NecEliteApiClient {
     );
   }
 
+  uploadAndGenerateMasterTimetable(formData: FormData) {
+    return this.request<
+      ApiSuccessResponse<MasterTimetableCommitResponse & { preview: MasterTimetablePreviewResponse }>
+    >('/api/v1/imports/master-timetable/upload-and-generate', {
+      method: 'POST',
+      body: formData,
+    });
+  }
+
   commitMasterTimetable(importId: number) {
     return this.request<ApiSuccessResponse<MasterTimetableCommitResponse>>(
       `/api/v1/imports/master-timetable/${importId}/commit`,
       { method: 'POST' },
     );
+  }
+
+  // Schedule Management Dashboard (Admin & Coordinator)
+  getBatchScheduleOverview(
+    rolePrefix: 'admin' | 'coordinator',
+    batchId: number,
+    params?: { departmentId?: number; academicDay?: number },
+  ) {
+    return this.request<ApiSuccessResponse<Record<string, unknown>>>(
+      `/api/v1/${rolePrefix}/schedule/${batchId}${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  editCollegeScheduleItem(
+    rolePrefix: 'admin' | 'coordinator',
+    itemId: number,
+    body: Record<string, unknown>,
+  ) {
+    return this.request<ApiSuccessResponse<{ updated: boolean }>>(
+      `/api/v1/${rolePrefix}/schedule/college-items/${itemId}`,
+      { method: 'PATCH', body: JSON.stringify(body) },
+    );
+  }
+
+  addCollegeScheduleItem(
+    rolePrefix: 'admin' | 'coordinator',
+    batchId: number,
+    body: Record<string, unknown>,
+  ) {
+    return this.request<ApiSuccessResponse<{ id: number }>>(
+      `/api/v1/${rolePrefix}/schedule/${batchId}/college-items`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+  }
+
+  deleteCollegeScheduleItem(
+    rolePrefix: 'admin' | 'coordinator',
+    itemId: number,
+    reason: string,
+  ) {
+    return this.request<ApiSuccessResponse<{ deleted: boolean }>>(
+      `/api/v1/${rolePrefix}/schedule/college-items/${itemId}`,
+      { method: 'DELETE', body: JSON.stringify({ reason }) },
+    );
+  }
+
+  moveCollegeScheduleItem(
+    rolePrefix: 'admin' | 'coordinator',
+    itemId: number,
+    targetDayNumber: number,
+    reason: string,
+  ) {
+    return this.request<ApiSuccessResponse<{ moved: boolean }>>(
+      `/api/v1/${rolePrefix}/schedule/college-items/${itemId}/move`,
+      { method: 'POST', body: JSON.stringify({ targetDayNumber, reason }) },
+    );
+  }
+
+  swapScheduleDays(
+    rolePrefix: 'admin' | 'coordinator',
+    batchId: number,
+    body: { departmentId: number; dayA: number; dayB: number; reason: string },
+  ) {
+    return this.request<ApiSuccessResponse<{ swapped: boolean }>>(
+      `/api/v1/${rolePrefix}/schedule/${batchId}/swap-days`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+  }
+
+  editHomeStudyTask(
+    rolePrefix: 'admin' | 'coordinator',
+    taskId: number,
+    body: Record<string, unknown>,
+  ) {
+    return this.request<ApiSuccessResponse<{ updated: boolean }>>(
+      `/api/v1/${rolePrefix}/schedule/home-tasks/${taskId}`,
+      { method: 'PATCH', body: JSON.stringify(body) },
+    );
+  }
+
+  rescheduleAssessment(
+    rolePrefix: 'admin' | 'coordinator',
+    assessmentId: number,
+    body: {
+      academicDayNumber: number;
+      durationMinutes?: number;
+      proctoringMode?: string | null;
+      reason: string;
+    },
+  ) {
+    return this.request<ApiSuccessResponse<{ rescheduled: boolean }>>(
+      `/api/v1/${rolePrefix}/schedule/assessments/${assessmentId}/reschedule`,
+      { method: 'PATCH', body: JSON.stringify(body) },
+    );
+  }
+
+  approveAndPublishBatchSchedule(
+    rolePrefix: 'admin' | 'coordinator',
+    batchId: number,
+    body: { reason?: string; approveContestsToo?: boolean; activatePendingStudentsToo?: boolean },
+  ) {
+    return this.request<
+      ApiSuccessResponse<{
+        published: boolean;
+        publishedContestsCount: number;
+        activatedStudentsCount: number;
+        flaggedAssessmentsCount: number;
+      }>
+    >(`/api/v1/${rolePrefix}/schedule/${batchId}/approve-publish`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   }
 
   // Timetable & Calendar
@@ -702,8 +841,172 @@ export class NecEliteApiClient {
   }
 
   getLeaderboard(contestId: number, params?: PaginationParams) {
-    return this.request<PaginatedResponse<LeaderboardEntryDto>>(
+    return this.request<
+      PaginatedResponse<LeaderboardEntryDto> & {
+        meta?: { leaderboardPublishAt: string | null; isPublished: boolean; message?: string };
+      }
+    >(
       `/api/v1/student/contests/${contestId}/leaderboard${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  submitContestMcqs(contestId: number, answers: Record<string, number>) {
+    return this.request<
+      ApiSuccessResponse<{ correctCount: number; totalQuestions: number; mcqScore: number; submittedAt: string }>
+    >(`/api/v1/student/contests/${contestId}/mcqs/submit`, {
+      method: 'POST',
+      body: JSON.stringify({ answers }),
+    });
+  }
+
+  getStudentCollegeSchedule(params?: { academicDay?: number; status?: string }) {
+    return this.request<
+      ApiSuccessResponse<{
+        items: CollegeScheduleItemDto[];
+        meta: { currentAcademicDay: number; allowFutureTasks: boolean; hiddenFutureDaysCount: number };
+      }>
+    >(`/api/v1/student/college-schedule${toQueryString(params as Record<string, unknown>)}`);
+  }
+
+  toggleCollegeScheduleStatus(itemId: number, status: 'PENDING' | 'COMPLETED') {
+    return this.request<ApiSuccessResponse<{ scheduleItemId: number; status: 'PENDING' | 'COMPLETED' }>>(
+      `/api/v1/student/college-schedule/${itemId}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      },
+    );
+  }
+
+  getStudentHomeStudyPlan(params?: { academicDay?: number }) {
+    return this.request<
+      ApiSuccessResponse<{
+        plans: HomeStudyPlanDto[];
+        meta: { currentAcademicDay: number; allowFutureTasks: boolean };
+      }>
+    >(`/api/v1/student/home-study-plan${toQueryString(params as Record<string, unknown>)}`);
+  }
+
+  toggleHomeStudyTaskStatus(taskId: number, status: 'PENDING' | 'COMPLETED') {
+    return this.request<ApiSuccessResponse<{ homeTaskId: number; status: 'PENDING' | 'COMPLETED' }>>(
+      `/api/v1/student/home-study-plan/tasks/${taskId}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      },
+    );
+  }
+
+  listStudentAssessments(params?: { kind?: string }) {
+    return this.request<ApiSuccessResponse<AssessmentSummaryDto[]>>(
+      `/api/v1/student/assessments${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  getStudentAssessmentDetail(assessmentId: number) {
+    return this.request<ApiSuccessResponse<AssessmentDetailDto>>(
+      `/api/v1/student/assessments/${assessmentId}`,
+    );
+  }
+
+  submitStudentAssessment(
+    assessmentId: number,
+    body: {
+      mcqAnswers?: Record<string, number>;
+      codingAnswers?: Array<{ questionId: number; language: ProgrammingLanguage; sourceCode: string }>;
+    },
+  ) {
+    return this.request<ApiSuccessResponse<AssessmentDetailDto>>(
+      `/api/v1/student/assessments/${assessmentId}/submit`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  // Coordinator Weekly Contest Review & Publish
+  listCoordinatorContests(params?: PaginationParams) {
+    return this.request<PaginatedResponse<ContestDto>>(
+      `/api/v1/coordinator/contests${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  reviewCoordinatorContest(
+    id: number,
+    decision: 'APPROVED' | 'REJECTED',
+    version: number,
+    reason?: string,
+  ) {
+    return this.request<ApiSuccessResponse<ContestDto>>(
+      `/api/v1/coordinator/contests/${id}/review`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ decision, version, reason }),
+      },
+    );
+  }
+
+  publishCoordinatorContest(id: number, version: number) {
+    return this.request<ApiSuccessResponse<ContestDto>>(
+      `/api/v1/coordinator/contests/${id}/publish`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ version }),
+      },
+    );
+  }
+
+  // Admin Contest Analysis & Targeted Feedback
+  getAdminContestAnalysis(contestId: number) {
+    return this.request<
+      ApiSuccessResponse<{
+        contest: ContestDto;
+        summary: {
+          participants: number;
+          avgTotalScore: number;
+          avgCodingScore: number;
+          avgMcqScore: number;
+          needsSupportCount: number;
+        };
+        departmentStats: Array<{
+          departmentId: number;
+          departmentCode: string;
+          participants: number;
+          avgTotalScore: number;
+        }>;
+        students: Array<{
+          studentId: number;
+          rollNumber: string;
+          fullName: string;
+          departmentCode: string;
+          codingScore: number;
+          mcqScore: number;
+          totalScore: number;
+          needsSupport: boolean;
+        }>;
+      }>
+    >(`/api/v1/admin/contests/${contestId}/analysis`);
+  }
+
+  sendAdminFeedback(body: {
+    targetScope: 'INDIVIDUAL' | 'BATCH' | 'DEPARTMENT';
+    batchId?: number | null;
+    departmentId?: number | null;
+    studentId?: number | null;
+    contestId?: number | null;
+    title: string;
+    message: string;
+  }) {
+    return this.request<ApiSuccessResponse<AdminFeedbackDto>>('/api/v1/admin/feedback', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  listAdminFeedbackHistory(params?: PaginationParams) {
+    return this.request<PaginatedResponse<AdminFeedbackDto>>(
+      `/api/v1/admin/feedback${toQueryString(params as Record<string, unknown>)}`,
     );
   }
 

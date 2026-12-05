@@ -6,6 +6,7 @@ import { env } from '../config/env';
 import { runMigrations } from '../db/migrate';
 import { closePool, getPool } from '../db/pool';
 import { runSeed } from '../db/seed';
+import { initTemporaryTestStudents, TEMPORARY_TEST_STUDENTS } from '../db/init-test-students';
 import { parseMasterTimetableWorkbook } from '../modules/study-plan/master-timetable.parser';
 
 function buildReferenceMasterWorkbookBuffer(): Buffer {
@@ -178,28 +179,108 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       const itCred = await createStudentInDept(itDeptId, 'IT');
       const aidsCred = await createStudentInDept(aidsDeptId, 'AIDS');
 
-      // Admin uploads Master Timetable Workbook targeted to that Batch
+      // Admin uploads Master Timetable Workbook via single-step automated upload-and-generate endpoint
       const wbBuf = buildReferenceMasterWorkbookBuffer();
-      const analyzeRes = await request(app)
-        .post('/api/v1/imports/master-timetable/analyze')
+      const autoGenRes = await request(app)
+        .post('/api/v1/imports/master-timetable/upload-and-generate')
         .set('Authorization', `Bearer ${adminToken}`)
         .field('batchId', String(sharedBatchId))
         .attach('file', wbBuf, 'reference-timetable.xlsx');
-      expect(analyzeRes.status).toBe(201);
-      expect(analyzeRes.body.data.validationErrors).toEqual([]);
-      const importId = analyzeRes.body.data.importId as number;
+      expect(autoGenRes.status).toBe(201);
+      expect(autoGenRes.body.data.coursesUpserted).toBe(10);
+      expect(autoGenRes.body.data.collegeItemsCreated).toBeGreaterThan(0);
+      expect(autoGenRes.body.data.homeStudyPlansCreated).toBeGreaterThan(0);
+      expect(autoGenRes.body.data.assessmentsScheduled).toBeGreaterThan(0);
+      expect(autoGenRes.body.data.weeklyContestsGenerated).toBeGreaterThan(0);
+      expect(autoGenRes.body.data.scheduleApprovalStatus).toBe('PENDING_APPROVAL');
+      const importId = autoGenRes.body.data.importId as number;
       createdImportId = importId;
-
-      const commitRes = await request(app)
-        .post(`/api/v1/imports/master-timetable/${importId}/commit`)
-        .set('Authorization', `Bearer ${adminToken}`);
-      expect(commitRes.status).toBe(200);
-      expect(commitRes.body.data.coursesUpserted).toBe(10);
 
       const doubleCommit = await request(app)
         .post(`/api/v1/imports/master-timetable/${importId}/commit`)
         .set('Authorization', `Bearer ${adminToken}`);
       expect(doubleCommit.status).toBe(409);
+
+      // Coordinator & Admin can inspect the entire generated schedule immediately (including Sunday Rule & future weeks)
+      const coordEmail = `coord.mt.${suffix}@nec.edu.in`;
+      createdUserEmails.push(coordEmail);
+      await request(app)
+        .post('/api/v1/admin/coordinators')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          email: coordEmail,
+          fullName: 'Timetable Coordinator',
+          password: 'Password@123',
+          batchIds: [sharedBatchId],
+        });
+      const coordLogin = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: coordEmail, password: 'Password@123' });
+      const coordToken = coordLogin.body.data.tokens.accessToken as string;
+
+      const coordOverviewRes = await request(app)
+        .get(`/api/v1/coordinator/schedule/${sharedBatchId}`)
+        .set('Authorization', `Bearer ${coordToken}`);
+      expect(coordOverviewRes.status).toBe(200);
+      const calendarDays = coordOverviewRes.body.data.calendar as Array<{
+        dayType: string;
+        academicDayNumber: number | null;
+        calendarDate: string;
+      }>;
+      const sundayRows = calendarDays.filter((c) => c.dayType === 'SUNDAY');
+      expect(sundayRows.length).toBeGreaterThan(0);
+      expect(sundayRows.every((s) => s.academicDayNumber === null)).toBe(true);
+      expect(coordOverviewRes.body.data.contests.length).toBeGreaterThanOrEqual(sundayRows.length);
+
+      // Swap Day 1 <-> Day 2 and verify schedule change history, then swap back
+      const swapRes = await request(app)
+        .post(`/api/v1/coordinator/schedule/${sharedBatchId}/swap-days`)
+        .set('Authorization', `Bearer ${coordToken}`)
+        .send({
+          departmentId: cseDeptId,
+          dayA: 1,
+          dayB: 2,
+          reason: 'Instructor swap test',
+        });
+      expect(swapRes.status).toBe(200);
+      const swapBackRes = await request(app)
+        .post(`/api/v1/coordinator/schedule/${sharedBatchId}/swap-days`)
+        .set('Authorization', `Bearer ${coordToken}`)
+        .send({
+          departmentId: cseDeptId,
+          dayA: 1,
+          dayB: 2,
+          reason: 'Restore original Day 1 and Day 2 order',
+        });
+      expect(swapBackRes.status).toBe(200);
+
+      // Condition 1: Before schedule approval, students MUST NOT see unapproved schedules or assessments
+      const csePreApprovalLogin = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: cseCred.email, password: cseCred.initialPassword });
+      const preToken = csePreApprovalLogin.body.data.tokens.accessToken as string;
+      const preCollegeRes = await request(app)
+        .get('/api/v1/student/college-schedule')
+        .set('Authorization', `Bearer ${preToken}`);
+      expect(preCollegeRes.status).toBe(200);
+      expect(preCollegeRes.body.data.items).toEqual([]);
+      const preAssessRes = await request(app)
+        .get('/api/v1/student/assessments')
+        .set('Authorization', `Bearer ${preToken}`);
+      expect(preAssessRes.status).toBe(200);
+      expect(preAssessRes.body.data).toEqual([]);
+
+      // Coordinator approves & publishes the batch schedule (without auto-publishing weekly contests yet so contest workflow is tested separately)
+      const publishSchedRes = await request(app)
+        .post(`/api/v1/coordinator/schedule/${sharedBatchId}/approve-publish`)
+        .set('Authorization', `Bearer ${coordToken}`)
+        .send({
+          reason: 'Verified Day 1..N schedule',
+          approveContestsToo: false,
+          activatePendingStudentsToo: false,
+        });
+      expect(publishSchedRes.status).toBe(200);
+      expect(publishSchedRes.body.data.published).toBe(true);
 
       const fetchStudyPlan = async (cred: { email: string; initialPassword: string }) => {
         const login = await request(app).post('/api/v1/auth/login').send({
@@ -212,19 +293,22 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
           .get('/api/v1/student/study-plan?limit=100')
           .set('Authorization', `Bearer ${token}`);
         expect(plan.status).toBe(200);
-        return plan.body as {
-          data: Array<{
-            academicDayNumber: number;
-            subjectName: string;
-            courseCode: string | null;
-            onlineCourses: string | null;
-            assessmentDetails: string | null;
-          }>;
-          meta: {
-            currentAcademicDay: number;
-            allowFutureTasks: boolean;
-            hiddenFutureTasksCount: number;
-          };
+        return {
+          token,
+          ...(plan.body as {
+            data: Array<{
+              academicDayNumber: number;
+              subjectName: string;
+              courseCode: string | null;
+              onlineCourses: string | null;
+              assessmentDetails: string | null;
+            }>;
+            meta: {
+              currentAcademicDay: number;
+              allowFutureTasks: boolean;
+              hiddenFutureTasksCount: number;
+            };
+          }),
         };
       };
 
@@ -233,15 +317,68 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       expect(cseLocked.meta.hiddenFutureTasksCount).toBeGreaterThan(0);
       expect(cseLocked.data.every((t) => t.academicDayNumber <= cseLocked.meta.currentAcademicDay)).toBe(true);
 
+      // Verify In-College Schedule (09:15 - 17:15, Lunch Break 12:50 - 13:50 respected) & Home Study Plan (5-6 hrs)
+      const collegeDay1Res = await request(app)
+        .get('/api/v1/student/college-schedule')
+        .set('Authorization', `Bearer ${cseLocked.token}`);
+      expect(collegeDay1Res.status).toBe(200);
+      const collegeItems = collegeDay1Res.body.data.items as Array<{
+        id: number;
+        startTime: string;
+        endTime: string;
+        academicDayNumber: number;
+        resources: Array<{ title: string; url: string | null; linkAvailable: boolean }>;
+      }>;
+      expect(collegeItems.length).toBeGreaterThan(0);
+      expect(collegeItems.every((i) => i.academicDayNumber <= 1)).toBe(true);
+      // Verify no college slot overlaps Lunch Break 12:50 - 13:50
+      for (const slot of collegeItems) {
+        expect(slot.startTime >= '09:15').toBe(true);
+        expect(slot.endTime <= '17:15').toBe(true);
+        const overlapsLunch = slot.startTime < '13:50' && slot.endTime > '12:50';
+        expect(overlapsLunch).toBe(false);
+      }
+
+      // Toggle In-College item completion
+      const markCollegeDone = await request(app)
+        .patch(`/api/v1/student/college-schedule/${collegeItems[0]!.id}/status`)
+        .set('Authorization', `Bearer ${cseLocked.token}`)
+        .send({ status: 'COMPLETED' });
+      expect(markCollegeDone.status).toBe(200);
+      expect(markCollegeDone.body.data.status).toBe('COMPLETED');
+
+      const homeDay1Res = await request(app)
+        .get('/api/v1/student/home-study-plan')
+        .set('Authorization', `Bearer ${cseLocked.token}`);
+      expect(homeDay1Res.status).toBe(200);
+      const homePlans = homeDay1Res.body.data.plans as Array<{
+        academicDayNumber: number;
+        totalMinutes: number;
+        tasks: Array<{ id: number; sourceTag: string }>;
+      }>;
+      expect(homePlans.length).toBe(1);
+      expect(homePlans[0]!.totalMinutes).toBeGreaterThanOrEqual(300);
+      expect(homePlans[0]!.totalMinutes).toBeLessThanOrEqual(360);
+
+      const markHomeDone = await request(app)
+        .patch(`/api/v1/student/home-study-plan/tasks/${homePlans[0]!.tasks[0]!.id}/status`)
+        .set('Authorization', `Bearer ${cseLocked.token}`)
+        .send({ status: 'COMPLETED' });
+      expect(markHomeDone.status).toBe(200);
+
       const toggleRes = await request(app)
         .patch('/api/v1/admin/settings/future-tasks')
         .set('Authorization', `Bearer ${adminToken}`)
         .send({ allowFutureTasks: true });
       expect(toggleRes.status).toBe(200);
 
-      const csePlan = (await fetchStudyPlan(cseCred)).data;
-      const itPlan = (await fetchStudyPlan(itCred)).data;
-      const aidsPlan = (await fetchStudyPlan(aidsCred)).data;
+      const cseFull = await fetchStudyPlan(cseCred);
+      const itFull = await fetchStudyPlan(itCred);
+      const aidsFull = await fetchStudyPlan(aidsCred);
+
+      const csePlan = cseFull.data;
+      const itPlan = itFull.data;
+      const aidsPlan = aidsFull.data;
 
       for (const plan of [csePlan, itPlan, aidsPlan]) {
         expect(plan.some((t) => t.courseCode?.includes('23CS11C'))).toBe(true);
@@ -266,6 +403,185 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       expect(aidsPlan.some((t) => t.courseCode?.includes('23CS42C'))).toBe(false);
       expect(aidsPlan.some((t) => t.courseCode?.includes('23IT42C'))).toBe(false);
 
+      // Verify direct verified links on Coin Change & unverified fallback handling
+      const allCollegeRes = await request(app)
+        .get('/api/v1/student/college-schedule')
+        .set('Authorization', `Bearer ${cseFull.token}`);
+      const allCollegeItems = allCollegeRes.body.data.items as Array<{
+        resources: Array<{ title: string; url: string | null; linkAvailable: boolean }>;
+      }>;
+      const flatRes = allCollegeItems.flatMap((i) => i.resources);
+      expect(flatRes.some((r) => r.url === 'https://leetcode.com/problems/coin-change/' && r.linkAvailable)).toBe(true);
+
+      // Verify In-App Assessments & Condition 2 (future-dated Monthly Mock stays hidden until scheduled date arrives)
+      const assessmentsBeforeFutureRes = await request(app)
+        .get('/api/v1/student/assessments')
+        .set('Authorization', `Bearer ${cseFull.token}`);
+      expect(assessmentsBeforeFutureRes.status).toBe(200);
+      const visibleNow = assessmentsBeforeFutureRes.body.data as Array<{
+        id: number;
+        assessmentKind: string;
+        mcqQuestionCount: number;
+        durationMinutes: number;
+      }>;
+      const satApt = visibleNow.find((a) => a.assessmentKind === 'SATURDAY_APTITUDE');
+      expect(satApt).toBeTruthy();
+      expect(satApt!.mcqQuestionCount).toBe(30);
+      expect(satApt!.durationMinutes).toBe(30);
+      // Future Monthly Mock is NOT visible before its scheduled_date
+      expect(visibleNow.some((a) => a.assessmentKind === 'MONTHLY_APTITUDE_MOCK')).toBe(false);
+
+      // Simulate Monthly Mock's scheduled date arriving -> becomes visible
+      await pool.query(
+        "UPDATE assessments SET scheduled_date = CURDATE() WHERE batch_id = ? AND assessment_kind = 'MONTHLY_APTITUDE_MOCK'",
+        [sharedBatchId],
+      );
+      const assessmentsRes = await request(app)
+        .get('/api/v1/student/assessments')
+        .set('Authorization', `Bearer ${cseFull.token}`);
+      expect(assessmentsRes.status).toBe(200);
+      const assessments = assessmentsRes.body.data as Array<{
+        id: number;
+        assessmentKind: string;
+        mcqQuestionCount: number;
+        durationMinutes: number;
+      }>;
+      expect(assessments.some((a) => a.assessmentKind === 'COURSE_ASSESSMENT')).toBe(true);
+      const monthApt = assessments.find((a) => a.assessmentKind === 'MONTHLY_APTITUDE_MOCK');
+      expect(monthApt).toBeTruthy();
+      expect(monthApt!.mcqQuestionCount).toBe(60);
+      expect(monthApt!.durationMinutes).toBe(60);
+
+      const satDetail = await request(app)
+        .get(`/api/v1/student/assessments/${satApt!.id}`)
+        .set('Authorization', `Bearer ${cseFull.token}`);
+      expect(satDetail.status).toBe(200);
+      expect(satDetail.body.data.mcqs.length).toBe(30);
+      expect(satDetail.body.data.mcqs[0].correctOptionIndex).toBeUndefined();
+
+      const mcqAns: Record<string, number> = {};
+      for (const m of satDetail.body.data.mcqs as Array<{ id: number }>) {
+        mcqAns[String(m.id)] = 0;
+      }
+      const satSubmit = await request(app)
+        .post(`/api/v1/student/assessments/${satApt!.id}/submit`)
+        .set('Authorization', `Bearer ${cseFull.token}`)
+        .send({ mcqAnswers: mcqAns, codingAnswers: [] });
+      expect(satSubmit.status).toBe(201);
+      expect(satSubmit.body.data.attempt.submittedAt).toBeTruthy();
+
+      // Verify Auto-Generated Sunday Weekly Contest (2E + 2M + 2H + 15 MCQs, Coordinator Approval, Next-Day Leaderboard)
+      const adminContestsRes = await request(app)
+        .get(`/api/v1/admin/contests?batchId=${sharedBatchId}`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(adminContestsRes.status).toBe(200);
+      const week1Contest = (adminContestsRes.body.data as Array<{
+        id: number;
+        weekNumber: number;
+        easyCount: number;
+        mediumCount: number;
+        hardCount: number;
+        mcqCount: number;
+        status: string;
+        version: number;
+      }>).find((c) => c.weekNumber === 1);
+      expect(week1Contest).toBeTruthy();
+      expect(week1Contest!.easyCount).toBe(2);
+      expect(week1Contest!.mediumCount).toBe(2);
+      expect(week1Contest!.hardCount).toBe(2);
+      expect(week1Contest!.mcqCount).toBe(15);
+      expect(week1Contest!.status).toBe('PENDING_APPROVAL');
+
+      const coordApprove = await request(app)
+        .patch(`/api/v1/coordinator/contests/${week1Contest!.id}/review`)
+        .set('Authorization', `Bearer ${coordToken}`)
+        .send({ decision: 'APPROVED', version: week1Contest!.version });
+      expect(coordApprove.status).toBe(200);
+
+      // Adjust start_time & end_time to open now while leaderboard_publish_at is tomorrow (Monday)
+      await pool.query(
+        'UPDATE contests SET start_time = DATE_SUB(NOW(), INTERVAL 1 HOUR), end_time = DATE_ADD(NOW(), INTERVAL 2 HOUR), leaderboard_publish_at = DATE_ADD(NOW(), INTERVAL 1 DAY) WHERE id = ?',
+        [week1Contest!.id],
+      );
+
+      const coordPublish = await request(app)
+        .post(`/api/v1/coordinator/contests/${week1Contest!.id}/publish`)
+        .set('Authorization', `Bearer ${coordToken}`)
+        .send({ version: 2 });
+      expect(coordPublish.status).toBe(200);
+
+      const studentContest = await request(app)
+        .get(`/api/v1/student/contests/${week1Contest!.id}`)
+        .set('Authorization', `Bearer ${cseFull.token}`);
+      expect(studentContest.status).toBe(200);
+      expect(studentContest.body.data.questions.length).toBe(6);
+      expect(studentContest.body.data.mcqs.length).toBe(15);
+
+      const contestMcqAns: Record<string, number> = {};
+      for (const m of studentContest.body.data.mcqs as Array<{ id: number }>) {
+        contestMcqAns[String(m.id)] = 0;
+      }
+      const mcqSubRes = await request(app)
+        .post(`/api/v1/student/contests/${week1Contest!.id}/mcqs/submit`)
+        .set('Authorization', `Bearer ${cseFull.token}`)
+        .send({ answers: contestMcqAns });
+      expect(mcqSubRes.status).toBe(201);
+
+      // Before Monday publish time, student leaderboard displays waiting state
+      const lbBeforeMonday = await request(app)
+        .get(`/api/v1/student/contests/${week1Contest!.id}/leaderboard`)
+        .set('Authorization', `Bearer ${cseFull.token}`);
+      expect(lbBeforeMonday.status).toBe(200);
+      expect(lbBeforeMonday.body.meta.isPublished).toBe(false);
+      expect(lbBeforeMonday.body.data).toEqual([]);
+
+      // Simulate Monday release -> leaderboard visible with Dept, Coding, MCQ, Total Score
+      await pool.query('UPDATE contests SET leaderboard_publish_at = DATE_SUB(NOW(), INTERVAL 1 MINUTE) WHERE id = ?', [
+        week1Contest!.id,
+      ]);
+      const lbMonday = await request(app)
+        .get(`/api/v1/student/contests/${week1Contest!.id}/leaderboard`)
+        .set('Authorization', `Bearer ${cseFull.token}`);
+      expect(lbMonday.status).toBe(200);
+      expect(lbMonday.body.meta.isPublished).toBe(true);
+      expect(lbMonday.body.data.length).toBe(1);
+      expect(lbMonday.body.data[0].departmentCode).toBe('CSE');
+
+      // Admin Contest Result Analysis & Department-Wise Feedback Notification
+      const analysisAdmin = await request(app)
+        .get(`/api/v1/admin/contests/${week1Contest!.id}/analysis`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(analysisAdmin.status).toBe(200);
+      expect(analysisAdmin.body.data.departmentStats.length).toBe(3);
+
+      const fbRes = await request(app)
+        .post('/api/v1/admin/feedback')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          targetScope: 'DEPARTMENT',
+          batchId: sharedBatchId,
+          departmentId: cseDeptId,
+          contestId: week1Contest!.id,
+          title: 'CSE Week 1 Review',
+          message: 'Great work completing the conceptual MCQs; focus on DP transitions next.',
+        });
+      expect(fbRes.status).toBe(201);
+      expect(fbRes.body.data.recipientCount).toBe(1);
+
+      // Verify CSE student received feedback notification, while IT student did NOT
+      const cseNotifs = await request(app)
+        .get('/api/v1/notifications')
+        .set('Authorization', `Bearer ${cseFull.token}`);
+      expect(
+        (cseNotifs.body.data as Array<{ title: string }>).some((n) => n.title === 'CSE Week 1 Review'),
+      ).toBe(true);
+      const itNotifs = await request(app)
+        .get('/api/v1/notifications')
+        .set('Authorization', `Bearer ${itFull.token}`);
+      expect(
+        (itNotifs.body.data as Array<{ title: string }>).some((n) => n.title === 'CSE Week 1 Review'),
+      ).toBe(false);
+
       const relockRes = await request(app)
         .patch('/api/v1/admin/settings/future-tasks')
         .set('Authorization', `Bearer ${adminToken}`)
@@ -274,10 +590,71 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       const cseRelocked = await fetchStudyPlan(cseCred);
       expect(cseRelocked.meta.allowFutureTasks).toBe(false);
       expect(cseRelocked.meta.hiddenFutureTasksCount).toBeGreaterThan(0);
+
+      // Verify 3 Temporary Test Accounts creation, idempotency, dept mapping override, isTestAccount flag, and login
+      const testPwd = `TempTest#${suffix}`;
+      for (const spec of TEMPORARY_TEST_STUDENTS) {
+        createdUserEmails.push(spec.email);
+      }
+      const init1 = await initTemporaryTestStudents({
+        batchId: sharedBatchId,
+        password: testPwd,
+      });
+      expect(init1.createdCount).toBe(3);
+      const init2 = await initTemporaryTestStudents({
+        batchId: sharedBatchId,
+        password: testPwd,
+      });
+      expect(init2.createdCount).toBe(0);
+      expect(init2.existingCount).toBe(3);
+
+      const testLoginRes = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: '24104034@nec.edu.in', password: testPwd });
+      expect(testLoginRes.status).toBe(200);
+      expect(testLoginRes.body.data.user.isTestAccount).toBe(true);
     } finally {
       for (const bid of createdBatchIds) {
+        await pool.query('DELETE FROM admin_feedback WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM batch_coordinators WHERE batch_id = ?', [bid]);
         await pool.query('DELETE FROM student_batch_assignments WHERE batch_id = ?', [bid]);
         await pool.query('DELETE FROM notifications WHERE batch_id = ?', [bid]);
+
+        const [cRows] = await pool.query('SELECT id FROM contests WHERE batch_id = ?', [bid]);
+        const cIds = (cRows as Array<{ id: number }>).map((r) => r.id);
+        const [aRows] = await pool.query('SELECT id FROM assessments WHERE batch_id = ?', [bid]);
+        const aIds = (aRows as Array<{ id: number }>).map((r) => r.id);
+
+        const qIdSet = new Set<number>();
+        if (cIds.length > 0) {
+          const ph = cIds.map(() => '?').join(',');
+          const [cqRows] = await pool.query(`SELECT question_id FROM contest_questions WHERE contest_id IN (${ph})`, cIds);
+          for (const q of cqRows as Array<{ question_id: number }>) qIdSet.add(Number(q.question_id));
+          await pool.query(`DELETE FROM submissions WHERE contest_id IN (${ph})`, cIds);
+          await pool.query(`DELETE FROM contest_mcq_submissions WHERE contest_id IN (${ph})`, cIds);
+        }
+        if (aIds.length > 0) {
+          const ph = aIds.map(() => '?').join(',');
+          const [aqRows] = await pool.query(`SELECT question_id FROM assessment_coding_questions WHERE assessment_id IN (${ph})`, aIds);
+          for (const q of aqRows as Array<{ question_id: number }>) qIdSet.add(Number(q.question_id));
+          await pool.query(`DELETE FROM assessment_attempts WHERE assessment_id IN (${ph})`, aIds);
+        }
+
+        await pool.query('DELETE FROM mcq_questions WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM contests WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM assessments WHERE batch_id = ?', [bid]);
+
+        const qIds = Array.from(qIdSet);
+        if (qIds.length > 0) {
+          const ph = qIds.map(() => '?').join(',');
+          await pool.query(`DELETE FROM ai_questions WHERE id IN (${ph})`, qIds);
+        }
+
+        await pool.query('DELETE FROM schedule_item_change_history WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM batch_academic_calendar WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM home_study_plans WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM batch_college_schedule_items WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM curriculum_resources WHERE batch_id = ?', [bid]);
         await pool.query('DELETE FROM curriculum_day_schedules WHERE batch_id = ?', [bid]);
         await pool.query('DELETE FROM curriculum_courses WHERE batch_id = ?', [bid]);
       }

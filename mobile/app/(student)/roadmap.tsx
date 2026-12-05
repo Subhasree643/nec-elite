@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Text, View } from 'react-native';
+import { Linking, Text, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { StudyTaskStatus } from '@nec-elite/constants';
 import {
@@ -14,8 +14,20 @@ import { mobileApiClient } from '../../src/services/api';
 
 export default function StudentRoadmapScreen() {
   const qc = useQueryClient();
+  const [tab, setTab] = useState<'college' | 'home' | 'syllabus'>('college');
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState<string>('');
+
+  const collegeQuery = useQuery({
+    queryKey: ['mobile-student-college-schedule', statusFilter],
+    queryFn: () =>
+      mobileApiClient.getStudentCollegeSchedule({ status: statusFilter || undefined }),
+  });
+
+  const homeQuery = useQuery({
+    queryKey: ['mobile-student-home-study-plan'],
+    queryFn: () => mobileApiClient.getStudentHomeStudyPlan({}),
+  });
 
   const studyPlanQuery = useQuery({
     queryKey: ['mobile-student-study-plan', page, statusFilter],
@@ -30,6 +42,24 @@ export default function StudentRoadmapScreen() {
   const roadmapQuery = useQuery({
     queryKey: ['mobile-student-roadmap'],
     queryFn: () => mobileApiClient.getStudentRoadmap(),
+  });
+
+  const toggleCollegeMutation = useMutation({
+    mutationFn: (vars: { itemId: number; status: 'PENDING' | 'COMPLETED' }) =>
+      mobileApiClient.toggleCollegeScheduleStatus(vars.itemId, vars.status),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['mobile-student-college-schedule'] });
+      void qc.invalidateQueries({ queryKey: ['mobile-student-college-dash'] });
+    },
+  });
+
+  const toggleHomeMutation = useMutation({
+    mutationFn: (vars: { taskId: number; status: 'PENDING' | 'COMPLETED' }) =>
+      mobileApiClient.toggleHomeStudyTaskStatus(vars.taskId, vars.status),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['mobile-student-home-study-plan'] });
+      void qc.invalidateQueries({ queryKey: ['mobile-student-home-dash'] });
+    },
   });
 
   const toggleTaskMutation = useMutation({
@@ -60,15 +90,32 @@ export default function StudentRoadmapScreen() {
       }}
     >
       <MobileCard
-        title="My Personalized Day-Wise Study Plan"
+        title="Schedule & 5–6h Home Study Plan"
         subtitle={
           roadmapMeta
             ? roadmapMeta.allowFutureTasks
-              ? `Current: Day ${roadmapMeta.currentAcademicDay} • Future tasks unlocked by Admin`
-              : `Current: Day ${roadmapMeta.currentAcademicDay} • Showing Past & Current (${roadmapMeta.hiddenFutureTasksCount} future tasks locked)`
+              ? `Current: Day ${roadmapMeta.currentAcademicDay} • Future tasks unlocked`
+              : `Current: Day ${roadmapMeta.currentAcademicDay} • Past & Current Only`
             : undefined
         }
       >
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+          <PrimaryButton
+            label="In-College (9:15–5:15)"
+            variant={tab === 'college' ? 'primary' : 'secondary'}
+            onPress={() => setTab('college')}
+          />
+          <PrimaryButton
+            label="Home Study (5–6h)"
+            variant={tab === 'home' ? 'primary' : 'secondary'}
+            onPress={() => setTab('home')}
+          />
+          <PrimaryButton
+            label="Syllabus"
+            variant={tab === 'syllabus' ? 'primary' : 'secondary'}
+            onPress={() => setTab('syllabus')}
+          />
+        </View>
         <View style={{ flexDirection: 'row', gap: 6 }}>
           {['', 'PENDING', 'COMPLETED'].map((st) => (
             <PrimaryButton
@@ -84,6 +131,123 @@ export default function StudentRoadmapScreen() {
         </View>
       </MobileCard>
 
+      {tab === 'college' && (
+        <MobileStateView
+          loading={collegeQuery.isLoading}
+          error={collegeQuery.error}
+          empty={(collegeQuery.data?.data.items ?? []).length === 0}
+          emptyMessage="No In-College schedule items generated yet."
+        >
+          {(collegeQuery.data?.data.items ?? []).map((item) => {
+            const isDone = item.status === 'COMPLETED';
+            return (
+              <MobileCard
+                key={item.id}
+                title={`Day ${item.academicDayNumber} • ${item.startTime}–${item.endTime}`}
+                subtitle={`${item.itemType} • ${item.scheduledDate}`}
+              >
+                <Text style={{ fontWeight: '700' }}>{item.title}</Text>
+                {item.description && <Text style={{ fontSize: 12, color: '#475569' }}>{item.description}</Text>}
+                {item.resources.length > 0 && (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {item.resources.slice(0, 6).map((r, rIdx) =>
+                      r.url && r.linkAvailable ? (
+                        <PrimaryButton
+                          key={rIdx}
+                          label={`${r.title.slice(0, 26)} ↗`}
+                          variant="secondary"
+                          onPress={() => void Linking.openURL(r.url!)}
+                        />
+                      ) : (
+                        <Text key={rIdx} style={{ fontSize: 11, color: '#64748b' }}>
+                          • {r.title} (Link unavailable)
+                        </Text>
+                      ),
+                    )}
+                  </View>
+                )}
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <MobileBadge value={item.status} />
+                  <PrimaryButton
+                    label={isDone ? 'Undo' : 'Mark Done'}
+                    variant={isDone ? 'secondary' : 'primary'}
+                    onPress={() =>
+                      toggleCollegeMutation.mutate({
+                        itemId: item.id,
+                        status: isDone ? 'PENDING' : 'COMPLETED',
+                      })
+                    }
+                  />
+                </View>
+              </MobileCard>
+            );
+          })}
+        </MobileStateView>
+      )}
+
+      {tab === 'home' && (
+        <MobileStateView
+          loading={homeQuery.isLoading}
+          error={homeQuery.error}
+          empty={(homeQuery.data?.data.plans ?? []).length === 0}
+          emptyMessage="No Home Study Plan generated yet."
+        >
+          {(homeQuery.data?.data.plans ?? []).map((plan) => (
+            <MobileCard
+              key={plan.id}
+              title={`Day ${plan.academicDayNumber} Home Study (${plan.totalMinutes} min)`}
+              subtitle={`${plan.scheduledDate} • ${plan.syllabusTopics[0] ?? ''}`}
+            >
+              {plan.tasks.map((task) => {
+                const isDone = task.status === 'COMPLETED';
+                return (
+                  <View
+                    key={task.id}
+                    style={{ borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 8, gap: 4 }}
+                  >
+                    <Text style={{ fontWeight: '700' }}>
+                      [{task.taskType}] {task.title} ({task.durationMinutes}m)
+                    </Text>
+                    <Text style={{ fontSize: 11, color: '#475569' }}>
+                      Source: {task.sourceTag}
+                    </Text>
+                    {task.resources.map((r, idx) =>
+                      r.url && r.linkAvailable ? (
+                        <PrimaryButton
+                          key={idx}
+                          label={`${r.title.slice(0, 28)} ↗`}
+                          variant="secondary"
+                          onPress={() => void Linking.openURL(r.url!)}
+                        />
+                      ) : (
+                        <Text key={idx} style={{ fontSize: 11, color: '#64748b' }}>
+                          • {r.title} (Link unavailable)
+                        </Text>
+                      ),
+                    )}
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <MobileBadge value={task.status} />
+                      <PrimaryButton
+                        label={isDone ? 'Undo' : 'Complete'}
+                        variant={isDone ? 'secondary' : 'primary'}
+                        onPress={() =>
+                          toggleHomeMutation.mutate({
+                            taskId: task.id,
+                            status: isDone ? 'PENDING' : 'COMPLETED',
+                          })
+                        }
+                      />
+                    </View>
+                  </View>
+                );
+              })}
+            </MobileCard>
+          ))}
+        </MobileStateView>
+      )}
+
+      {tab === 'syllabus' && (
+      <>
       <MobileStateView
         loading={studyPlanQuery.isLoading}
         error={studyPlanQuery.error}
@@ -169,6 +333,8 @@ export default function StudentRoadmapScreen() {
           ))}
         </MobileStateView>
       </MobileCard>
+      </>
+      )}
     </ScreenScroll>
   );
 }

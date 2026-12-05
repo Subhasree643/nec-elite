@@ -31,12 +31,23 @@ export interface ParsedMasterDayRow {
   applicableDepartments: string[];
 }
 
+export interface ParsedWorkbookStudentRow {
+  sheetName: string;
+  sheetRowNumber: number;
+  rollNumber: string;
+  email: string;
+  fullName: string;
+  departmentCode: string | null;
+  phone: string | null;
+}
+
 export interface ParsedMasterWorkbook {
   workbookTitle: string | null;
   sheets: string[];
   applicableDepartments: string[];
   courses: ParsedMasterCourse[];
   dayRows: ParsedMasterDayRow[];
+  studentRows: ParsedWorkbookStudentRow[];
   validationErrors: string[];
 }
 
@@ -65,7 +76,8 @@ export function normalizeDeptToken(raw: string): string | null {
   if (cleaned === 'IT' || cleaned.includes('INFORMATION TECHNOLOGY')) {
     return 'IT';
   }
-  return null;
+  const codeMatch = cleaned.match(/\b([A-Z]{2,8})\b/);
+  return codeMatch ? codeMatch[1]! : null;
 }
 
 function detectDepartmentsInBanner(text: string): string[] {
@@ -79,6 +91,11 @@ function detectDepartmentsInBanner(text: string): string[] {
   }
   if (/\bIT\b/.test(upper) || upper.includes('INFORMATION TECHNOLOGY')) {
     found.add('IT');
+  }
+  const genericDeptMatch = upper.match(/^([A-Z&]{2,10})\s*:\s*DEPARTMENT COURSES/i);
+  if (genericDeptMatch) {
+    const token = normalizeDeptToken(genericDeptMatch[1]!);
+    if (token) found.add(token);
   }
   return Array.from(found);
 }
@@ -139,6 +156,7 @@ export function parseMasterTimetableWorkbook(buffer: Buffer): ParsedMasterWorkbo
       applicableDepartments: [],
       courses: [],
       dayRows: [],
+      studentRows: [],
       validationErrors: ['Uploaded workbook contains no sheets'],
     };
   }
@@ -147,6 +165,7 @@ export function parseMasterTimetableWorkbook(buffer: Buffer): ParsedMasterWorkbo
   const allDetectedDepts = new Set<string>();
   const courses: ParsedMasterCourse[] = [];
   const courseByKey = new Map<string, ParsedMasterCourse>();
+  const studentRows: ParsedWorkbookStudentRow[] = [];
 
   // Temporary raw day blocks before final scope resolution
   const rawDayBlocks: Array<{
@@ -169,7 +188,14 @@ export function parseMasterTimetableWorkbook(buffer: Buffer): ParsedMasterWorkbo
     let currentCatalogScope: string | null = sheetHintDepts.length === 1 ? sheetHintDepts[0]! : null;
     let currentCatalogDepts: string[] =
       sheetHintDepts.length > 0 ? sheetHintDepts : [];
-    let mode: 'NONE' | 'CATALOG' | 'DAY_TABLE' = 'NONE';
+    let mode: 'NONE' | 'CATALOG' | 'DAY_TABLE' | 'STUDENT_LIST' = 'NONE';
+    let studentColIdx: {
+      email: number;
+      fullName: number;
+      rollNumber: number;
+      department: number;
+      phone: number;
+    } | null = null;
     let currentDayBlockRows: Array<{
       sheetRowNumber: number;
       academicDayNumber: number;
@@ -217,6 +243,23 @@ export function parseMasterTimetableWorkbook(buffer: Buffer): ParsedMasterWorkbo
       if (/^day$/i.test(c0) && /^course$/i.test(c1) && /topic/i.test(c2)) {
         flushDayBlock();
         mode = 'DAY_TABLE';
+        continue;
+      }
+
+      // Detect Student List Table Header (e.g. Email | Name | Roll No | Department | Phone)
+      const lowerCells = row.map((v) => v.toLowerCase());
+      const emailIdx = lowerCells.findIndex((h) => /\b(e-?mail|mail)\b/.test(h));
+      const nameIdx = lowerCells.findIndex((h) => /\b(full\s*name|student\s*name|name)\b/.test(h));
+      if (emailIdx >= 0 && nameIdx >= 0 && !/course name/i.test(c1)) {
+        flushDayBlock();
+        mode = 'STUDENT_LIST';
+        studentColIdx = {
+          email: emailIdx,
+          fullName: nameIdx,
+          rollNumber: lowerCells.findIndex((h) => /\b(roll|reg|register|usn|id)\b/.test(h)),
+          department: lowerCells.findIndex((h) => /\b(dept|department|branch)\b/.test(h)),
+          phone: lowerCells.findIndex((h) => /\b(phone|mobile|contact)\b/.test(h)),
+        };
         continue;
       }
 
@@ -299,6 +342,32 @@ export function parseMasterTimetableWorkbook(buffer: Buffer): ParsedMasterWorkbo
           academicDayNumber: dayNum,
           rawCourseLabel: c1,
           topicAndActivity: c2,
+        });
+      }
+
+      if (mode === 'STUDENT_LIST' && studentColIdx) {
+        const email = (row[studentColIdx.email] ?? '').trim().toLowerCase();
+        const fullName = (row[studentColIdx.fullName] ?? '').trim();
+        const rawRoll =
+          studentColIdx.rollNumber >= 0 ? (row[studentColIdx.rollNumber] ?? '').trim() : '';
+        const rawDept =
+          studentColIdx.department >= 0 ? (row[studentColIdx.department] ?? '').trim() : '';
+        const phone =
+          studentColIdx.phone >= 0 ? (row[studentColIdx.phone] ?? '').trim() || null : null;
+        if (!email && !fullName) continue;
+        const normDept = rawDept
+          ? normalizeDeptToken(rawDept) ?? rawDept.trim().toUpperCase()
+          : sheetHintDepts.length === 1
+            ? sheetHintDepts[0]!
+            : null;
+        studentRows.push({
+          sheetName,
+          sheetRowNumber: rIdx + 1,
+          rollNumber: rawRoll || (email.split('@')[0] ?? '').replace(/[^A-Za-z0-9_-]/g, ''),
+          email,
+          fullName,
+          departmentCode: normDept,
+          phone,
         });
       }
     }
@@ -405,6 +474,7 @@ export function parseMasterTimetableWorkbook(buffer: Buffer): ParsedMasterWorkbo
     applicableDepartments: defaultCommonDepts,
     courses,
     dayRows,
+    studentRows,
     validationErrors,
   };
 }

@@ -6,12 +6,20 @@ import { apiClient } from '../../services/api';
 export function ContestsManagementPage() {
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
-  const [form, setForm] = useState({
+  const [selectedContestId, setSelectedContestId] = useState<number | null>(null);
+  const [feedbackForm, setFeedbackForm] = useState({
+    targetScope: 'BATCH' as 'INDIVIDUAL' | 'BATCH' | 'DEPARTMENT',
     batchId: '',
+    departmentId: '',
+    studentId: '',
     title: '',
-    description: 'Weekly coding assessment (2 Medium + 2 Hard)',
-    startTime: new Date().toISOString().slice(0, 16),
-    endTime: new Date(Date.now() + 7 * 86400 * 1000).toISOString().slice(0, 16),
+    message: '',
+  });
+  const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
+
+  const deptsQuery = useQuery({
+    queryKey: ['departments', 'admin'],
+    queryFn: () => apiClient.listDepartments({ page: 1, limit: 100 }),
   });
 
   const batchesQuery = useQuery({
@@ -24,18 +32,34 @@ export function ContestsManagementPage() {
     queryFn: () => apiClient.listAdminContests({ page, limit: 20 }),
   });
 
-  const generateContest = useMutation({
+  const analysisQuery = useQuery({
+    queryKey: ['admin-contest-analysis', selectedContestId],
+    enabled: selectedContestId !== null,
+    queryFn: () => apiClient.getAdminContestAnalysis(selectedContestId!),
+  });
+
+  const feedbackHistoryQuery = useQuery({
+    queryKey: ['admin-feedback-history'],
+    queryFn: () => apiClient.listAdminFeedbackHistory({ page: 1, limit: 10 }),
+  });
+
+  const sendFeedbackMutation = useMutation({
     mutationFn: () =>
-      apiClient.generateContest({
-        batchId: Number(form.batchId),
-        title: form.title,
-        description: form.description,
-        startTime: new Date(form.startTime).toISOString(),
-        endTime: new Date(form.endTime).toISOString(),
+      apiClient.sendAdminFeedback({
+        targetScope: feedbackForm.targetScope,
+        batchId: feedbackForm.batchId ? Number(feedbackForm.batchId) : null,
+        departmentId: feedbackForm.departmentId ? Number(feedbackForm.departmentId) : null,
+        studentId: feedbackForm.studentId ? Number(feedbackForm.studentId) : null,
+        contestId: selectedContestId,
+        title: feedbackForm.title,
+        message: feedbackForm.message,
       }),
-    onSuccess: () => {
-      setForm({ ...form, title: '' });
-      void qc.invalidateQueries({ queryKey: ['admin-contests'] });
+    onSuccess: (res) => {
+      setFeedbackNotice(
+        `Feedback delivered to ${res.data.recipientCount} student(s) (${res.data.targetScope}).`,
+      );
+      setFeedbackForm({ ...feedbackForm, title: '', message: '' });
+      void qc.invalidateQueries({ queryKey: ['admin-feedback-history'] });
     },
   });
 
@@ -52,56 +76,19 @@ export function ContestsManagementPage() {
   });
 
   return (
-    <Card title="Weekly Contests (2 Medium + 2 Hard)">
-      <form
-        className="filter-group"
-        style={{ marginBottom: 14 }}
-        onSubmit={(e) => {
-          e.preventDefault();
-          generateContest.mutate();
+    <Card title="Auto-Generated Sunday Weekly Contests & Analysis">
+      <div
+        className="card"
+        style={{
+          marginBottom: 14,
+          background: '#eff6ff',
+          borderColor: '#bfdbfe',
+          fontSize: 13,
+          color: '#1e3a8a',
         }}
       >
-        <select
-          value={form.batchId}
-          onChange={(e) => setForm({ ...form, batchId: e.target.value })}
-          required
-        >
-          <option value="">Target Batch...</option>
-          {batchesQuery.data?.data.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.name}
-            </option>
-          ))}
-        </select>
-        <input
-          placeholder="Contest Title"
-          value={form.title}
-          onChange={(e) => setForm({ ...form, title: e.target.value })}
-          required
-        />
-        <input
-          type="datetime-local"
-          value={form.startTime}
-          onChange={(e) => setForm({ ...form, startTime: e.target.value })}
-          required
-        />
-        <input
-          type="datetime-local"
-          value={form.endTime}
-          onChange={(e) => setForm({ ...form, endTime: e.target.value })}
-          required
-        />
-        <button type="submit" className="btn-primary">
-          Generate Contest
-        </button>
-      </form>
-      {generateContest.error && (
-        <p className="error-text">
-          {generateContest.error instanceof Error
-            ? generateContest.error.message
-            : 'Contest generation failed'}
-        </p>
-      )}
+        Weekly Sunday Contests (<strong>2 Easy + 2 Medium + 2 Hard coding + 15 MCQs</strong>) are automatically generated for every calendar Sunday week upon Excel timetable upload and placed in pending review.
+      </div>
 
       <StateView
         loading={contestsQuery.isLoading}
@@ -126,7 +113,9 @@ export function ContestsManagementPage() {
                   <td>{c.title}</td>
                   <td>{c.batchName}</td>
                   <td>
-                    {c.mediumCount}M + {c.hardCount}H
+                    {(c.easyCount ?? 0) > 0
+                      ? `${c.easyCount}E + ${c.mediumCount}M + ${c.hardCount}H + ${c.mcqCount ?? 0} MCQ`
+                      : `${c.mediumCount}M + ${c.hardCount}H`}
                   </td>
                   <td>
                     {new Date(c.startTime).toLocaleDateString()} –{' '}
@@ -177,6 +166,19 @@ export function ContestsManagementPage() {
                         Publish
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => {
+                        setSelectedContestId(c.id);
+                        setFeedbackForm((prev) => ({
+                          ...prev,
+                          batchId: String(c.batchId),
+                        }));
+                      }}
+                    >
+                      Analyze Results
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -185,6 +187,202 @@ export function ContestsManagementPage() {
         </div>
         <PaginationControls pagination={contestsQuery.data?.pagination} onPageChange={setPage} />
       </StateView>
+
+      {selectedContestId !== null && analysisQuery.data?.data && (
+        <div className="form-grid" style={{ marginTop: 18 }}>
+          <Card title={`Contest Result Analysis — ${analysisQuery.data.data.contest.title}`}>
+            <div className="grid-kpi">
+              <div>
+                <div className="kpi-label">Batch Students</div>
+                <div className="kpi-value">{analysisQuery.data.data.summary.participants}</div>
+              </div>
+              <div>
+                <div className="kpi-label">Avg Total Score</div>
+                <div className="kpi-value">{analysisQuery.data.data.summary.avgTotalScore}</div>
+              </div>
+              <div>
+                <div className="kpi-label">Avg Coding</div>
+                <div className="kpi-value">{analysisQuery.data.data.summary.avgCodingScore}</div>
+              </div>
+              <div>
+                <div className="kpi-label">Avg MCQ</div>
+                <div className="kpi-value">{analysisQuery.data.data.summary.avgMcqScore}</div>
+              </div>
+              <div>
+                <div className="kpi-label">Needs Support</div>
+                <div className="kpi-value">{analysisQuery.data.data.summary.needsSupportCount}</div>
+              </div>
+            </div>
+
+            <div className="filter-group" style={{ marginBottom: 12 }}>
+              {analysisQuery.data.data.departmentStats.map((ds) => (
+                <span key={ds.departmentId} className="badge badge-info">
+                  {ds.departmentCode}: {ds.participants} students • Avg {ds.avgTotalScore}
+                </span>
+              ))}
+            </div>
+
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Roll No</th>
+                    <th>Student</th>
+                    <th>Dept</th>
+                    <th>Coding</th>
+                    <th>MCQ</th>
+                    <th>Total</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {analysisQuery.data.data.students.map((st) => (
+                    <tr key={st.studentId}>
+                      <td><code>{st.rollNumber}</code></td>
+                      <td>{st.fullName}</td>
+                      <td>{st.departmentCode}</td>
+                      <td>{st.codingScore}</td>
+                      <td>{st.mcqScore}</td>
+                      <td><strong>{st.totalScore}</strong></td>
+                      <td>
+                        <StatusBadge value={st.needsSupport ? 'NEEDS_SUPPORT' : 'ON_TRACK'} />
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          onClick={() =>
+                            setFeedbackForm((prev) => ({
+                              ...prev,
+                              targetScope: 'INDIVIDUAL',
+                              studentId: String(st.studentId),
+                              title: `Feedback: ${analysisQuery.data.data.contest.title}`,
+                            }))
+                          }
+                        >
+                          Send Feedback
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      <div className="form-grid" style={{ marginTop: 18 }}>
+        <Card title="Admin Feedback Notification (Individual / Batch / Department)">
+          <form
+            className="form-grid"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setFeedbackNotice(null);
+              sendFeedbackMutation.mutate();
+            }}
+          >
+            <div className="filter-group">
+              <select
+                value={feedbackForm.targetScope}
+                onChange={(e) =>
+                  setFeedbackForm({
+                    ...feedbackForm,
+                    targetScope: e.target.value as 'INDIVIDUAL' | 'BATCH' | 'DEPARTMENT',
+                  })
+                }
+              >
+                <option value="BATCH">Entire Batch / Student Group</option>
+                <option value="DEPARTMENT">Department-Wise</option>
+                <option value="INDIVIDUAL">Individual Student</option>
+              </select>
+
+              {feedbackForm.targetScope !== 'INDIVIDUAL' && (
+                <select
+                  value={feedbackForm.batchId}
+                  onChange={(e) => setFeedbackForm({ ...feedbackForm, batchId: e.target.value })}
+                  required={feedbackForm.targetScope === 'BATCH'}
+                >
+                  <option value="">
+                    {feedbackForm.targetScope === 'DEPARTMENT' ? 'All Batches (Optional filter)' : 'Select Batch...'}
+                  </option>
+                  {batchesQuery.data?.data.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      Batch {b.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {feedbackForm.targetScope === 'DEPARTMENT' && (
+                <select
+                  value={feedbackForm.departmentId}
+                  onChange={(e) => setFeedbackForm({ ...feedbackForm, departmentId: e.target.value })}
+                  required
+                >
+                  <option value="">Select Department...</option>
+                  {deptsQuery.data?.data.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.code} — {d.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {feedbackForm.targetScope === 'INDIVIDUAL' && (
+                <input
+                  type="number"
+                  placeholder="Student ID (or pick from Analysis table)"
+                  value={feedbackForm.studentId}
+                  onChange={(e) => setFeedbackForm({ ...feedbackForm, studentId: e.target.value })}
+                  required
+                />
+              )}
+            </div>
+
+            <input
+              placeholder="Feedback Title"
+              value={feedbackForm.title}
+              onChange={(e) => setFeedbackForm({ ...feedbackForm, title: e.target.value })}
+              required
+            />
+            <textarea
+              rows={3}
+              placeholder="Write detailed feedback / guidance for the selected recipient(s)..."
+              value={feedbackForm.message}
+              onChange={(e) => setFeedbackForm({ ...feedbackForm, message: e.target.value })}
+              required
+            />
+            <button type="submit" className="btn-primary" disabled={sendFeedbackMutation.isPending}>
+              {sendFeedbackMutation.isPending ? 'Sending Notification...' : 'Send Feedback Notification'}
+            </button>
+            {feedbackNotice && <div style={{ color: 'var(--success)', fontSize: 13 }}>{feedbackNotice}</div>}
+            {sendFeedbackMutation.error && (
+              <div className="error-text">
+                {sendFeedbackMutation.error instanceof Error
+                  ? sendFeedbackMutation.error.message
+                  : 'Failed to send feedback'}
+              </div>
+            )}
+          </form>
+
+          {(feedbackHistoryQuery.data?.data ?? []).length > 0 && (
+            <div style={{ marginTop: 14 }}>
+              <h4 style={{ margin: '0 0 8px' }}>Recent Admin Feedback History</h4>
+              <div className="form-grid" style={{ gap: 6 }}>
+                {feedbackHistoryQuery.data?.data.map((fh) => (
+                  <div key={fh.id} style={{ padding: 8, border: '1px solid var(--border)', borderRadius: 8, fontSize: 12 }}>
+                    <strong>{fh.title}</strong> • <StatusBadge value={fh.targetScope} /> •{' '}
+                    {fh.recipientCount} recipient(s) •{' '}
+                    {fh.studentName ?? fh.departmentCode ?? fh.batchName ?? 'All'}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </Card>
+      </div>
     </Card>
   );
 }

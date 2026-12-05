@@ -15,6 +15,29 @@ export function StudentDashboardPage() {
     queryFn: () => apiClient.getStudentAnalytics(),
   });
 
+  const collegeQuery = useQuery({
+    queryKey: ['student-college-schedule-dash'],
+    queryFn: () => apiClient.getStudentCollegeSchedule({}),
+  });
+
+  const homeQuery = useQuery({
+    queryKey: ['student-home-study-dash'],
+    queryFn: () => apiClient.getStudentHomeStudyPlan({}),
+  });
+
+  const assessmentsQuery = useQuery({
+    queryKey: ['student-assessments-dash'],
+    queryFn: () => apiClient.listStudentAssessments({}),
+  });
+
+  const collegeItems = collegeQuery.data?.data.items ?? [];
+  const homePlans = homeQuery.data?.data.plans ?? [];
+  const assessments = assessmentsQuery.data?.data ?? [];
+  const currentDay = collegeQuery.data?.data.meta.currentAcademicDay ?? 1;
+  const todayCollege = collegeItems.filter((i) => i.academicDayNumber === currentDay);
+  const todayHome = homePlans.find((p) => p.academicDayNumber === currentDay);
+  const todayAptitude = todayCollege.find((i) => i.itemType === 'APTITUDE');
+
   const data = (dashQuery.data?.data ?? {}) as {
     streak?: { currentStreak: number; longestStreak: number };
     weakTopics?: Array<{ topicId: number; topicName: string; accuracyPercent: number }>;
@@ -110,18 +133,76 @@ export function StudentDashboardPage() {
         </div>
       </Card>
 
-      <Card title="Today's Batch Timetable">
-        {data.todayPlan ? (
-          <div>
-            <strong>
-              Day {data.todayPlan.academicDayNumber}: {data.todayPlan.title}
-            </strong>{' '}
-            <span style={{ color: 'var(--text-muted)' }}>({data.todayPlan.scheduledDate})</span>
+      <Card title="Today's In-College Schedule (9:15 AM – 5:15 PM • Lunch 12:50–1:50 PM)">
+        {todayCollege.length > 0 ? (
+          <div className="form-grid" style={{ gap: 8 }}>
+            {todayCollege.map((item) => (
+              <div key={item.id} style={{ fontSize: 13, display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                <div>
+                  <code>
+                    {item.startTime}–{item.endTime}
+                  </code>{' '}
+                  <strong>{item.title}</strong>
+                </div>
+                <StatusBadge value={item.status} />
+              </div>
+            ))}
           </div>
         ) : (
           <p style={{ margin: 0, color: 'var(--text-muted)' }}>
-            No batch timetable entries published yet.
+            No In-College schedule published for Day {currentDay} yet.
           </p>
+        )}
+      </Card>
+
+      <Card
+        title="Today's Home Study Plan (5–6 Hours) &amp; Daily Aptitude"
+        actions={
+          <Link className="btn-secondary btn-sm" to="/student/assessments" style={{ textDecoration: 'none' }}>
+            Open Assessments ({assessments.length})
+          </Link>
+        }
+      >
+        {todayAptitude && (
+          <div style={{ marginBottom: 10, padding: 8, background: 'var(--primary-soft)', borderRadius: 8, fontSize: 13 }}>
+            <strong>Daily Aptitude:</strong> {todayAptitude.title} — {todayAptitude.description}
+          </div>
+        )}
+        {todayHome ? (
+          <div className="form-grid" style={{ gap: 8 }}>
+            <div style={{ fontSize: 13 }}>
+              Total Duration: <strong>{todayHome.totalMinutes} min</strong> ({Math.round((todayHome.totalMinutes / 60) * 10) / 10} hrs)
+            </div>
+            {todayHome.tasks.map((t) => (
+              <div key={t.id} style={{ fontSize: 13, display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                <span>
+                  <StatusBadge value={t.taskType} /> {t.title} ({t.durationMinutes}m)
+                </span>
+                <StatusBadge value={t.status} />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p style={{ margin: 0, color: 'var(--text-muted)' }}>
+            No Home Study Plan generated for Day {currentDay} yet.
+          </p>
+        )}
+      </Card>
+
+      <Card title="Upcoming Course, Saturday Aptitude &amp; Monthly Mock Assessments">
+        {assessments.length > 0 ? (
+          <div className="form-grid" style={{ gap: 8 }}>
+            {assessments.slice(0, 5).map((a) => (
+              <div key={a.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+                <span>
+                  <strong>Day {a.academicDayNumber} ({a.scheduledDate}):</strong> {a.title} ({a.durationMinutes}m)
+                </span>
+                <StatusBadge value={a.attempt ? (a.attempt.passed ? 'PASSED' : 'ATTEMPTED') : 'SCHEDULED'} />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p style={{ margin: 0, color: 'var(--text-muted)' }}>No upcoming assessments yet.</p>
         )}
       </Card>
 

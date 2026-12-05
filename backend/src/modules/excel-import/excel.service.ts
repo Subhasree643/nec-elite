@@ -60,6 +60,7 @@ interface ImportRowDb extends RowDataPacket {
 interface BatchDeptLookupRow extends RowDataPacket {
   id: number;
   code: string;
+  email_code: string | null;
   name: string;
 }
 
@@ -188,7 +189,7 @@ export async function previewExcelImport(
 
   const batchDepartments = await queryRows<BatchDeptLookupRow>(
     pool,
-    `SELECT d.id, d.code, d.name
+    `SELECT d.id, d.code, d.email_code, d.name
      FROM departments d
      WHERE d.deleted_at IS NULL
        AND (
@@ -201,11 +202,15 @@ export async function previewExcelImport(
 
   const deptByToken = new Map<string, BatchDeptLookupRow>();
   const deptById = new Map<number, BatchDeptLookupRow>();
+  const deptByEmailCode = new Map<string, BatchDeptLookupRow>();
   for (const d of batchDepartments) {
     deptById.set(Number(d.id), d);
     deptByToken.set(d.code.trim().toUpperCase(), d);
     deptByToken.set(normalizeDeptToken(d.code), d);
     deptByToken.set(normalizeDeptToken(d.name), d);
+    if (d.email_code && d.email_code.trim()) {
+      deptByEmailCode.set(d.email_code.trim().toUpperCase(), d);
+    }
   }
 
   const fallbackDepartment =
@@ -298,15 +303,30 @@ export async function previewExcelImport(
       if (!resolvedDept) {
         errors.push(`Department "${rawDept}" is not mapped to batch "${targetBatch.name}"`);
       }
+    } else if (email) {
+      // Configurable email department-code matching (e.g., 24104003 -> 104 -> CSE, 24105xxx -> 105 -> IT)
+      const localPart = (email.split('@')[0] ?? '').toUpperCase();
+      for (const [eCode, dObj] of deptByEmailCode.entries()) {
+        if (localPart.includes(eCode)) {
+          resolvedDept = dObj;
+          break;
+        }
+      }
+      if (!resolvedDept && fallbackDepartment) {
+        resolvedDept = fallbackDepartment;
+      } else if (!resolvedDept) {
+        errors.push('Department is required (map a Department column or configure department email code)');
+      }
     } else if (fallbackDepartment) {
       resolvedDept = fallbackDepartment;
     } else {
       errors.push('Department is required (select a department or map a Department column)');
     }
 
-    const effectiveName = rawName || rollNumber;
+    // Do NOT infer student names from email addresses; require actual student name from Excel
+    const effectiveName = rawName;
     if (!effectiveName || effectiveName.length < 2) {
-      errors.push('Student name must be at least 2 characters');
+      errors.push('Student full name from Excel workbook is required (must be at least 2 characters)');
     }
 
     const displayUsername = resolvedDept
@@ -499,7 +519,13 @@ export async function commitExcelImport(
       const userRes = await executeStatement(
         conn,
         'INSERT INTO users (email, password_hash, full_name, role, status, must_change_password) VALUES (?, ?, ?, ?, ?, 1)',
-        [row.email, defaultPasswordHash, displayUsername, ROLES.STUDENT, USER_STATUS.ACTIVE],
+        [
+          row.email,
+          defaultPasswordHash,
+          displayUsername,
+          ROLES.STUDENT,
+          USER_STATUS.PENDING_APPROVAL,
+        ],
       );
       const userId = Number(userRes.insertId);
 

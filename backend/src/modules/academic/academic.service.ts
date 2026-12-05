@@ -15,6 +15,7 @@ import { recordAuditLog } from '../audit/audit.service';
 interface DepartmentRow extends RowDataPacket {
   id: number;
   code: string;
+  email_code: string | null;
   name: string;
   created_at: Date;
 }
@@ -31,6 +32,7 @@ interface BatchRow extends RowDataPacket {
   status: 'PLANNED' | 'ACTIVE' | 'COMPLETED' | 'ARCHIVED';
   current_academic_day: number;
   allow_future_tasks: number;
+  schedule_approval_status?: 'NONE' | 'PENDING_APPROVAL' | 'APPROVED' | 'PUBLISHED' | 'REJECTED';
   student_count: number;
   coordinator_count: number;
   version: number;
@@ -78,7 +80,7 @@ export async function listDepartments(rawQuery: unknown) {
 
   const rows = await queryRows<DepartmentRow>(
     pool,
-    `SELECT d.id, d.code, d.name, d.created_at
+    `SELECT d.id, d.code, d.email_code, d.name, d.created_at
      FROM departments d
      WHERE ${where}
      ORDER BY ${params.sortColumn} ${params.sortOrder}, d.id ASC
@@ -89,6 +91,7 @@ export async function listDepartments(rawQuery: unknown) {
   const data: DepartmentDto[] = rows.map((r) => ({
     id: Number(r.id),
     code: r.code,
+    emailCode: r.email_code ?? null,
     name: r.name,
     createdAt: new Date(r.created_at).toISOString(),
   }));
@@ -98,14 +101,14 @@ export async function listDepartments(rawQuery: unknown) {
 
 export async function createDepartment(
   actor: RequestUser,
-  body: { code: string; name: string },
+  body: { code: string; emailCode?: string | null; name: string },
   ipAddress: string | null,
 ): Promise<DepartmentDto> {
   return withTransaction(async (conn) => {
     const res = await executeStatement(
       conn,
-      'INSERT INTO departments (code, name) VALUES (?, ?)',
-      [body.code.toUpperCase(), body.name],
+      'INSERT INTO departments (code, email_code, name) VALUES (?, ?, ?)',
+      [body.code.toUpperCase(), body.emailCode ? body.emailCode.trim() : null, body.name],
     );
     const id = Number(res.insertId);
     await recordAuditLog(conn, {
@@ -114,18 +117,19 @@ export async function createDepartment(
       action: 'DEPARTMENT_CREATED',
       entityType: 'DEPARTMENT',
       entityId: id,
-      details: { code: body.code.toUpperCase(), name: body.name },
+      details: { code: body.code.toUpperCase(), emailCode: body.emailCode ?? null, name: body.name },
       ipAddress,
     });
     const rows = await queryRows<DepartmentRow>(
       conn,
-      'SELECT id, code, name, created_at FROM departments WHERE id = ?',
+      'SELECT id, code, email_code, name, created_at FROM departments WHERE id = ?',
       [id],
     );
     const row = rows[0]!;
     return {
       id: Number(row.id),
       code: row.code,
+      emailCode: row.email_code ?? null,
       name: row.name,
       createdAt: new Date(row.created_at).toISOString(),
     };
@@ -196,7 +200,7 @@ export async function listBatches(user: RequestUser, rawQuery: unknown) {
     pool,
     `SELECT b.id, b.department_id, d.code AS department_code, d.name AS department_name,
             b.name, b.academic_year, b.start_date, b.end_date, b.status,
-            b.current_academic_day, b.allow_future_tasks, b.version, b.created_at,
+            b.current_academic_day, b.allow_future_tasks, b.schedule_approval_status, b.version, b.created_at,
             (SELECT COUNT(*) FROM student_batch_assignments sba WHERE sba.batch_id = b.id AND sba.is_current = 1) AS student_count,
             (SELECT COUNT(*) FROM batch_coordinators bc WHERE bc.batch_id = b.id) AS coordinator_count
      FROM batches b
@@ -276,6 +280,7 @@ function mapBatchRow(
     status: r.status,
     currentAcademicDay: Number(r.current_academic_day ?? 1),
     allowFutureTasks: Boolean(r.allow_future_tasks),
+    scheduleApprovalStatus: r.schedule_approval_status ?? 'NONE',
     studentCount: Number(r.student_count ?? 0),
     coordinatorCount: Number(r.coordinator_count ?? 0),
     version: Number(r.version),

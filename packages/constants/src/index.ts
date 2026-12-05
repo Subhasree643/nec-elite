@@ -7,6 +7,7 @@ export const ROLES = {
 export type UserRole = (typeof ROLES)[keyof typeof ROLES];
 
 export const USER_STATUS = {
+  PENDING_APPROVAL: 'PENDING_APPROVAL',
   ACTIVE: 'ACTIVE',
   INACTIVE: 'INACTIVE',
   LOCKED: 'LOCKED',
@@ -55,6 +56,26 @@ export const CONTEST_COMPOSITION = {
   REQUIRED_MEDIUM_COUNT: 2,
   REQUIRED_HARD_COUNT: 2,
   TOTAL_QUESTIONS: 4,
+} as const;
+
+export const WEEKLY_AUTO_CONTEST_COMPOSITION = {
+  REQUIRED_EASY_COUNT: 2,
+  REQUIRED_MEDIUM_COUNT: 2,
+  REQUIRED_HARD_COUNT: 2,
+  TOTAL_CODING_QUESTIONS: 6,
+  TOTAL_MCQ_QUESTIONS: 15,
+} as const;
+
+export const COLLEGE_TIMING = {
+  START_TIME: '09:15',
+  END_TIME: '17:15',
+  LUNCH_START: '12:50',
+  LUNCH_END: '13:50',
+} as const;
+
+export const HOME_STUDY_TARGET = {
+  MIN_MINUTES: 300,
+  MAX_MINUTES: 360,
 } as const;
 
 export const PROGRAMMING_LANGUAGES = {

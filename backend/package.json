@@ -10,6 +10,7 @@
     "start": "node dist/server.js",
     "migrate": "tsx src/db/migrate.ts",
     "seed": "tsx src/db/seed.ts",
+    "init:test-students": "tsx src/db/init-test-students.ts",
     "test": "vitest run"
   },
   "dependencies": {

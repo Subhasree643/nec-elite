@@ -194,6 +194,19 @@ describe('NEC Elite Platform - Live MySQL InnoDB Integration & ACID Tests', () =
         .set('Authorization', `Bearer ${coordToken}`);
       expect(doubleCommit.status).toBe(409);
 
+      // Newly Excel-imported students remain PENDING_APPROVAL until approved
+      const blockedBeforeApprove = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: issuedCred.email, password: 'nec@123' });
+      expect(blockedBeforeApprove.status).toBe(401);
+
+      const approvePendingRes = await request(app)
+        .post('/api/v1/coordinator/students/approve-pending')
+        .set('Authorization', `Bearer ${coordToken}`)
+        .send({ batchId: batchAId, studentIds: [issuedCred.studentId] });
+      expect(approvePendingRes.status).toBe(200);
+      expect(approvePendingRes.body.data.activatedCount).toBe(1);
+
       // 5b. Admin uploads Timetable & Study Schedule Excel -> analyzes & allocates tasks
       const spWb = XLSX.utils.book_new();
       const spWs = XLSX.utils.aoa_to_sheet([

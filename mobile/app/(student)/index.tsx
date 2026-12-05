@@ -29,6 +29,30 @@ export default function StudentHomeScreen() {
     queryFn: () => mobileApiClient.getStudentAnalytics(),
   });
 
+  const collegeQuery = useQuery({
+    queryKey: ['mobile-student-college-dash'],
+    queryFn: () => mobileApiClient.getStudentCollegeSchedule({}),
+  });
+
+  const homeQuery = useQuery({
+    queryKey: ['mobile-student-home-dash'],
+    queryFn: () => mobileApiClient.getStudentHomeStudyPlan({}),
+  });
+
+  const assessmentsQuery = useQuery({
+    queryKey: ['mobile-student-assessments-dash'],
+    queryFn: () => mobileApiClient.listStudentAssessments({}),
+  });
+
+  const currentDay = collegeQuery.data?.data.meta.currentAcademicDay ?? 1;
+  const todayCollege = (collegeQuery.data?.data.items ?? []).filter(
+    (i) => i.academicDayNumber === currentDay,
+  );
+  const todayHome = (homeQuery.data?.data.plans ?? []).find(
+    (p) => p.academicDayNumber === currentDay,
+  );
+  const upcomingAssessments = (assessmentsQuery.data?.data ?? []).slice(0, 4);
+
   const data = (dashQuery.data?.data ?? {}) as {
     streak?: { currentStreak: number; longestStreak: number };
     badgesEarnedCount?: number;
@@ -107,17 +131,47 @@ export default function StudentHomeScreen() {
           />
         </MobileCard>
 
-        <MobileCard title="Today's Batch Timetable">
-          {data.todayPlan ? (
-            <>
-              <Text style={{ fontWeight: '600' }}>
-                Day {data.todayPlan.academicDayNumber}: {data.todayPlan.title}
+        <MobileCard
+          title={`Today's In-College Schedule (Day ${currentDay})`}
+          subtitle="9:15 AM – 5:15 PM • Lunch Break 12:50–1:50 PM"
+        >
+          {todayCollege.length > 0 ? (
+            todayCollege.map((i) => (
+              <Text key={i.id} style={{ fontSize: 12, color: '#334155' }}>
+                • {i.startTime}–{i.endTime}: {i.title} ({i.status})
               </Text>
-              <Text style={{ color: '#64748b', fontSize: 12 }}>{data.todayPlan.scheduledDate}</Text>
-            </>
+            ))
           ) : (
-            <Text style={{ color: '#64748b' }}>No batch timetable entries published yet.</Text>
+            <Text style={{ color: '#64748b' }}>No In-College slots generated for Day {currentDay}.</Text>
           )}
+        </MobileCard>
+
+        <MobileCard
+          title="Today's Home Study Plan (5–6 Hours)"
+          subtitle={todayHome ? `${todayHome.totalMinutes} min reinforcing today's topics` : undefined}
+        >
+          {todayHome ? (
+            todayHome.tasks.map((t) => (
+              <Text key={t.id} style={{ fontSize: 12, color: '#334155' }}>
+                • [{t.taskType}] {t.title} ({t.durationMinutes}m • {t.status})
+              </Text>
+            ))
+          ) : (
+            <Text style={{ color: '#64748b' }}>No Home Study Plan generated yet.</Text>
+          )}
+        </MobileCard>
+
+        <MobileCard title="Course, Saturday & Monthly Assessments">
+          {upcomingAssessments.length > 0 ? (
+            upcomingAssessments.map((a) => (
+              <Text key={a.id} style={{ fontSize: 12, color: '#334155' }}>
+                • Day {a.academicDayNumber} ({a.scheduledDate}): {a.title} ({a.durationMinutes}m)
+              </Text>
+            ))
+          ) : (
+            <Text style={{ color: '#64748b' }}>No assessments scheduled yet.</Text>
+          )}
+          <PrimaryButton label="Open Assessments & Contests" onPress={() => router.push('/(student)/contests')} />
         </MobileCard>
 
         <MobileCard title="Active Contests">

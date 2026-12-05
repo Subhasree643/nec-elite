@@ -15,9 +15,12 @@ export default function AdminBatchesScreen() {
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [deptCode, setDeptCode] = useState('');
+  const [deptEmailCode, setDeptEmailCode] = useState('');
   const [deptName, setDeptName] = useState('');
   const [batchName, setBatchName] = useState('');
   const [academicYear, setAcademicYear] = useState('2026-2027');
+  const [startDate, setStartDate] = useState(new Date().toISOString().slice(0, 10));
+  const [endDate, setEndDate] = useState('');
   const [selectedDeptIds, setSelectedDeptIds] = useState<number[]>([]);
 
   const deptsQuery = useQuery({
@@ -31,9 +34,15 @@ export default function AdminBatchesScreen() {
   });
 
   const createDept = useMutation({
-    mutationFn: () => mobileApiClient.createDepartment({ code: deptCode, name: deptName }),
+    mutationFn: () =>
+      mobileApiClient.createDepartment({
+        code: deptCode,
+        emailCode: deptEmailCode || null,
+        name: deptName,
+      }),
     onSuccess: () => {
       setDeptCode('');
+      setDeptEmailCode('');
       setDeptName('');
       void qc.invalidateQueries({ queryKey: ['mobile-admin-departments'] });
       void qc.invalidateQueries({ queryKey: ['mobile-admin-batches'] });
@@ -46,10 +55,12 @@ export default function AdminBatchesScreen() {
         departmentIds: selectedDeptIds,
         name: batchName,
         academicYear,
-        startDate: new Date().toISOString().slice(0, 10),
+        startDate,
+        endDate: endDate || null,
       }),
     onSuccess: () => {
       setBatchName('');
+      setEndDate('');
       setSelectedDeptIds([]);
       void qc.invalidateQueries({ queryKey: ['mobile-admin-batches'] });
     },
@@ -110,6 +121,12 @@ export default function AdminBatchesScreen() {
         />
         <TextInput
           style={styles.input}
+          placeholder="Email Dept Code (e.g. 104, optional)"
+          value={deptEmailCode}
+          onChangeText={setDeptEmailCode}
+        />
+        <TextInput
+          style={styles.input}
           placeholder="Department Name"
           value={deptName}
           onChangeText={setDeptName}
@@ -129,6 +146,18 @@ export default function AdminBatchesScreen() {
           placeholder="Academic Year (e.g. 2026-2027)"
           value={academicYear}
           onChangeText={setAcademicYear}
+        />
+        <TextInput
+          style={styles.input}
+          placeholder="Start Date (YYYY-MM-DD)"
+          value={startDate}
+          onChangeText={setStartDate}
+        />
+        <TextInput
+          style={styles.input}
+          placeholder="End Date (YYYY-MM-DD, optional)"
+          value={endDate}
+          onChangeText={setEndDate}
         />
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
           {deptsQuery.data?.data.map((d) => {
@@ -159,10 +188,13 @@ export default function AdminBatchesScreen() {
           <MobileCard
             key={b.id}
             title={b.name}
-            subtitle={`${b.departmentCode} • ${b.academicYear} • ${b.studentCount} students`}
+            subtitle={`${b.departmentCode} • ${b.startDate} → ${b.endDate ?? 'Auto'} • ${b.studentCount} students`}
           >
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <MobileBadge value={b.status} />
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                <MobileBadge value={b.status} />
+                <MobileBadge value={b.scheduleApprovalStatus ?? 'NONE'} />
+              </View>
               <Text style={{ fontWeight: '700' }}>Current: Day {b.currentAcademicDay}</Text>
             </View>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>

@@ -1,5 +1,11 @@
+import bcrypt from 'bcryptjs';
 import { RowDataPacket } from 'mysql2/promise';
-import { EXCEL_IMPORT_STATUS } from '@nec-elite/constants';
+import {
+  DEFAULT_STUDENT_PASSWORD,
+  EXCEL_IMPORT_STATUS,
+  ROLES,
+  USER_STATUS,
+} from '@nec-elite/constants';
 import type {
   MasterTimetableCommitResponse,
   MasterTimetableCoursePreviewDto,
@@ -7,9 +13,14 @@ import type {
   MasterTimetablePreviewResponse,
 } from '@nec-elite/shared-types';
 import { executeStatement, getPool, queryRows, withTransaction } from '../../db/pool';
-import { RequestUser } from '../../middleware/auth';
+import { assertBatchScope, RequestUser } from '../../middleware/auth';
 import { ConflictError, NotFoundError, ValidationError } from '../../utils/errors';
 import { recordAuditLog } from '../audit/audit.service';
+import { formatStudentDisplayName } from '../students/student-identity';
+import {
+  generateAutomatedBatchSchedulesInTx,
+  type BatchGenerationStats,
+} from './batch-schedule-generator';
 import {
   normalizeDeptToken,
   parseMasterTimetableWorkbook,
@@ -19,6 +30,7 @@ import {
 interface DepartmentDbRow extends RowDataPacket {
   id: number;
   code: string;
+  email_code?: string | null;
   name: string;
 }
 
@@ -26,6 +38,7 @@ interface ActiveStudentRow extends RowDataPacket {
   student_id: number;
   user_id: number;
   department_id: number;
+  status?: string;
 }
 
 function buildDeptLookup(dbDepartments: DepartmentDbRow[]) {
@@ -69,7 +82,7 @@ async function computeAllocationAnalysis(parsed: ParsedMasterWorkbook, batchId: 
 
     const linkedDepts = await queryRows<DepartmentDbRow>(
       pool,
-      `SELECT d.id, d.code, d.name
+      `SELECT d.id, d.code, d.email_code, d.name
        FROM departments d
        WHERE d.deleted_at IS NULL
          AND (
@@ -80,11 +93,11 @@ async function computeAllocationAnalysis(parsed: ParsedMasterWorkbook, batchId: 
     );
     dbDepartments = linkedDepts.length > 0
       ? linkedDepts
-      : await queryRows<DepartmentDbRow>(pool, 'SELECT id, code, name FROM departments WHERE deleted_at IS NULL');
+      : await queryRows<DepartmentDbRow>(pool, 'SELECT id, code, email_code, name FROM departments WHERE deleted_at IS NULL');
   } else {
     dbDepartments = await queryRows<DepartmentDbRow>(
       pool,
-      'SELECT id, code, name FROM departments WHERE deleted_at IS NULL',
+      'SELECT id, code, email_code, name FROM departments WHERE deleted_at IS NULL',
     );
   }
   const deptLookup = buildDeptLookup(dbDepartments);
@@ -202,6 +215,12 @@ export async function analyzeMasterTimetableUpload(
   buffer: Buffer,
   batchId: number | null = null,
 ): Promise<MasterTimetablePreviewResponse> {
+  if (actor.role === 'COORDINATOR') {
+    if (!batchId) {
+      throw new ValidationError('Coordinators must select an assigned batch when uploading a Master Timetable');
+    }
+    assertBatchScope(actor, batchId);
+  }
   const parsed = parseMasterTimetableWorkbook(buffer);
   const analysis = await computeAllocationAnalysis(parsed, batchId);
 
@@ -270,6 +289,12 @@ export async function commitMasterTimetableImport(
     }
 
     const batchId = staged.batch_id ? Number(staged.batch_id) : null;
+    if (actor.role === 'COORDINATOR') {
+      if (!batchId) {
+        throw new ValidationError('Target batch is required for Coordinator timetable commits');
+      }
+      assertBatchScope(actor, batchId);
+    }
     let batchName: string | null = null;
     const parsed = JSON.parse(String(staged.parsed_payload_json)) as ParsedMasterWorkbook;
     let dbDepartments: DepartmentDbRow[];
@@ -289,7 +314,7 @@ export async function commitMasterTimetableImport(
       batchName = targetBatch.name;
       const linkedDepts = await queryRows<DepartmentDbRow>(
         conn,
-        `SELECT d.id, d.code, d.name
+        `SELECT d.id, d.code, d.email_code, d.name
          FROM departments d
          WHERE d.deleted_at IS NULL
            AND (
@@ -304,12 +329,12 @@ export async function commitMasterTimetableImport(
           ? linkedDepts
           : await queryRows<DepartmentDbRow>(
               conn,
-              'SELECT id, code, name FROM departments WHERE deleted_at IS NULL FOR SHARE',
+              'SELECT id, code, email_code, name FROM departments WHERE deleted_at IS NULL FOR SHARE',
             );
     } else {
       dbDepartments = await queryRows<DepartmentDbRow>(
         conn,
-        'SELECT id, code, name FROM departments WHERE deleted_at IS NULL FOR SHARE',
+        'SELECT id, code, email_code, name FROM departments WHERE deleted_at IS NULL FOR SHARE',
       );
     }
     const deptLookup = buildDeptLookup(dbDepartments);
@@ -429,13 +454,95 @@ export async function commitMasterTimetableImport(
       dayEntriesUpserted++;
     }
 
-    // 3. Allocate tasks dynamically per department to eligible active students (scoped to batch if provided)
+    // 2.5. If workbook contains a Student List worksheet, import/prepare accounts atomically in PENDING_APPROVAL state (zero duplicates)
+    let studentsImportedPending = 0;
+    if (batchId && parsed.studentRows && parsed.studentRows.length > 0) {
+      const existingEmailSet = new Set(
+        (
+          await queryRows<RowDataPacket & { email: string }>(
+            conn,
+            'SELECT LOWER(email) AS email FROM users WHERE deleted_at IS NULL',
+          )
+        ).map((u) => u.email),
+      );
+      const existingRollSet = new Set(
+        (
+          await queryRows<RowDataPacket & { roll_number: string }>(
+            conn,
+            'SELECT roll_number FROM students WHERE deleted_at IS NULL',
+          )
+        ).map((s) => s.roll_number),
+      );
+
+      const deptByEmailCode = new Map<string, DepartmentDbRow>();
+      for (const d of dbDepartments) {
+        if (d.email_code && d.email_code.trim()) {
+          deptByEmailCode.set(d.email_code.trim().toUpperCase(), d);
+        }
+      }
+
+      const pwdHash = await bcrypt.hash(DEFAULT_STUDENT_PASSWORD, 10);
+      for (const sr of parsed.studentRows) {
+        if (!sr.email || !sr.fullName || sr.fullName.length < 2) continue;
+        if (existingEmailSet.has(sr.email) || existingRollSet.has(sr.rollNumber)) {
+          continue; // Idempotent re-import: never duplicate existing accounts
+        }
+        let targetDept = sr.departmentCode ? deptLookup.get(sr.departmentCode) : undefined;
+        if (!targetDept) {
+          const localUpper = (sr.email.split('@')[0] ?? '').toUpperCase();
+          for (const [eCode, dObj] of deptByEmailCode.entries()) {
+            if (localUpper.includes(eCode)) {
+              targetDept = dObj;
+              break;
+            }
+          }
+        }
+        if (!targetDept && dbDepartments.length === 1) {
+          targetDept = dbDepartments[0];
+        }
+        if (!targetDept) continue;
+
+        const displayName = formatStudentDisplayName(
+          sr.fullName,
+          targetDept.code,
+          batchName ?? '',
+          sr.rollNumber,
+        );
+        const uRes = await executeStatement(
+          conn,
+          'INSERT INTO users (email, password_hash, full_name, role, status, must_change_password) VALUES (?, ?, ?, ?, ?, 1)',
+          [sr.email, pwdHash, displayName, ROLES.STUDENT, USER_STATUS.PENDING_APPROVAL],
+        );
+        const uId = Number(uRes.insertId);
+        const sRes = await executeStatement(
+          conn,
+          'INSERT INTO students (user_id, roll_number, department_id, phone) VALUES (?, ?, ?, ?)',
+          [uId, sr.rollNumber, targetDept.id, sr.phone],
+        );
+        const sId = Number(sRes.insertId);
+        await executeStatement(
+          conn,
+          'INSERT INTO student_batch_assignments (student_id, batch_id, is_current) VALUES (?, ?, 1)',
+          [sId, batchId],
+        );
+        await executeStatement(
+          conn,
+          'INSERT INTO student_streaks (student_id, current_streak, longest_streak) VALUES (?, 0, 0)',
+          [sId],
+        );
+        existingEmailSet.add(sr.email);
+        existingRollSet.add(sr.rollNumber);
+        studentsImportedPending++;
+      }
+    }
+
+    // 3. Allocate tasks dynamically per department to eligible active/pending batch students
     const activeStudents = batchId
       ? await queryRows<ActiveStudentRow>(
           conn,
-          `SELECT s.id AS student_id, s.user_id, s.department_id
+          `SELECT s.id AS student_id, s.user_id, s.department_id, u.status
            FROM students s
-           INNER JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.status = 'ACTIVE'
+           INNER JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.status IN ('ACTIVE', 'PENDING_APPROVAL')
            INNER JOIN student_batch_assignments sba ON sba.student_id = s.id AND sba.is_current = 1
            WHERE s.deleted_at IS NULL AND sba.batch_id = ?
            FOR SHARE`,
@@ -443,9 +550,9 @@ export async function commitMasterTimetableImport(
         )
       : await queryRows<ActiveStudentRow>(
           conn,
-          `SELECT s.id AS student_id, s.user_id, s.department_id
+          `SELECT s.id AS student_id, s.user_id, s.department_id, u.status
            FROM students s
-           INNER JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.status = 'ACTIVE'
+           INNER JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.status IN ('ACTIVE', 'PENDING_APPROVAL')
            WHERE s.deleted_at IS NULL
            FOR SHARE`,
         );
@@ -556,9 +663,45 @@ export async function commitMasterTimetableImport(
       }
     }
 
-    // 4. Notify affected students atomically
+    let genStats: BatchGenerationStats = {
+      resourcesExtracted: 0,
+      collegeItemsCreated: 0,
+      homeStudyPlansCreated: 0,
+      assessmentsScheduled: 0,
+      weeklyContestsGenerated: 0,
+      flaggedAssessmentsCount: 0,
+      flaggedContestsCount: 0,
+      maxAcademicDay: 1,
+      computedEndDate: new Date().toISOString().slice(0, 10),
+    };
+
+    if (batchId) {
+      const deptByCode = new Map<string, { id: number; code: string; name: string }>();
+      for (const code of requiredDeptCodes) {
+        const d = deptLookup.get(code);
+        if (d) {
+          deptByCode.set(code, { id: Number(d.id), code: d.code, name: d.name });
+        }
+      }
+      for (const d of dbDepartments) {
+        if (!deptByCode.has(d.code)) {
+          deptByCode.set(d.code, { id: Number(d.id), code: d.code, name: d.name });
+        }
+      }
+
+      genStats = await generateAutomatedBatchSchedulesInTx(conn, {
+        batchId,
+        importId,
+        actorId: actor.id,
+        parsed,
+        courseIdByKey,
+        deptByCode,
+      });
+    }
+
+    // 4. Notify affected active students immediately only for batchless imports; batch schedules notify upon approval & publication
     let notifiedStudentsCount = 0;
-    if (allocatedStudentUserIds.size > 0) {
+    if (!batchId && allocatedStudentUserIds.size > 0) {
       const notifRes = await executeStatement(
         conn,
         'INSERT INTO notifications (batch_id, title, message, category, created_by_id) VALUES (?, ?, ?, ?, ?)',
@@ -636,7 +779,27 @@ export async function commitMasterTimetableImport(
       matchedStudentsCount: allocatedStudentIds.size,
       allocatedTasksCount,
       notifiedStudentsCount,
+      studentsImportedPending,
+      scheduleApprovalStatus: 'PENDING_APPROVAL',
+      ...genStats,
       departmentBreakdown,
     };
   });
+}
+
+export async function uploadAndGenerateMasterTimetable(
+  actor: RequestUser,
+  fileName: string,
+  buffer: Buffer,
+  batchId: number | null,
+  ipAddress: string | null,
+): Promise<MasterTimetableCommitResponse & { preview: MasterTimetablePreviewResponse }> {
+  const preview = await analyzeMasterTimetableUpload(actor, fileName, buffer, batchId);
+  if (preview.validationErrors.length > 0) {
+    throw new ValidationError(
+      `Workbook validation failed: ${preview.validationErrors.join('; ')}`,
+    );
+  }
+  const commit = await commitMasterTimetableImport(actor, preview.importId, ipAddress);
+  return { ...commit, preview };
 }

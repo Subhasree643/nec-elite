@@ -144,7 +144,10 @@ function parseDailyRange(daysLabel: string): { isDaily: boolean; start: number |
   return { isDaily: true, start: 1, end: 89 };
 }
 
-export function parseMasterTimetableWorkbook(buffer: Buffer): ParsedMasterWorkbook {
+export function parseMasterTimetableWorkbook(
+  buffer: Buffer,
+  batchDepartmentCodes?: string[],
+): ParsedMasterWorkbook {
   const workbook = XLSX.read(buffer, { type: 'buffer', raw: false, cellText: true });
   const sheets = workbook.SheetNames;
   const validationErrors: string[] = [];
@@ -360,10 +363,11 @@ export function parseMasterTimetableWorkbook(buffer: Buffer): ParsedMasterWorkbo
           : sheetHintDepts.length === 1
             ? sheetHintDepts[0]!
             : null;
+        const derivedFromEmail = (email.split('@')[0] ?? '').replace(/[^A-Za-z0-9_-]/g, '');
         studentRows.push({
           sheetName,
           sheetRowNumber: rIdx + 1,
-          rollNumber: rawRoll || (email.split('@')[0] ?? '').replace(/[^A-Za-z0-9_-]/g, ''),
+          rollNumber: derivedFromEmail || rawRoll,
           email,
           fullName,
           departmentCode: normDept,
@@ -403,7 +407,11 @@ export function parseMasterTimetableWorkbook(buffer: Buffer): ParsedMasterWorkbo
   // Resolve each Day-wise block's department scope from unambiguous courses inside that block (or sheet name)
   const dayRows: ParsedMasterDayRow[] = [];
   const defaultCommonDepts =
-    allDetectedDepts.size > 0 ? Array.from(allDetectedDepts) : ['AI&DS', 'CSE', 'IT'];
+    batchDepartmentCodes && batchDepartmentCodes.length > 0
+      ? batchDepartmentCodes
+      : allDetectedDepts.size > 0
+        ? Array.from(allDetectedDepts)
+        : ['AI&DS', 'CSE', 'IT'];
 
   for (const block of rawDayBlocks) {
     let blockScope: string | null =
@@ -419,14 +427,13 @@ export function parseMasterTimetableWorkbook(buffer: Buffer): ParsedMasterWorkbo
           scopeCounts.set(sc, (scopeCounts.get(sc) ?? 0) + 1);
         }
       }
-      // Prefer department-specific scope if any unambiguous dept course appears in this block
-      for (const dept of ['AI&DS', 'IT', 'CSE']) {
-        if ((scopeCounts.get(dept) ?? 0) > 0) {
-          blockScope = dept;
-          break;
-        }
-      }
-      if (!blockScope && (scopeCounts.get('COMMON') ?? 0) > 0) {
+      // Prefer department-specific scope dynamically from detected scopes in this block
+      const nonCommonScopes = Array.from(scopeCounts.entries())
+        .filter(([k, cnt]) => k !== 'COMMON' && cnt > 0)
+        .sort((a, b) => b[1] - a[1]);
+      if (nonCommonScopes.length > 0) {
+        blockScope = nonCommonScopes[0]![0];
+      } else if ((scopeCounts.get('COMMON') ?? 0) > 0) {
         blockScope = 'COMMON';
       }
     }

@@ -7,6 +7,7 @@ import {
   type ProgrammingLanguage,
 } from '@nec-elite/constants';
 import { Card, StateView, StatusBadge } from '../../components/ui/CommonUi';
+import { ProctoringMonitor } from '../../components/ProctoringMonitor';
 import { apiClient } from '../../services/api';
 
 const KIND_LABELS: Record<string, string> = {
@@ -206,91 +207,97 @@ export function StudentAssessmentsPage() {
               ))}
             </div>
           ) : (
-            <div className="form-grid">
-              {detail.codingQuestions.map((cq, qIdx) => {
-                const cur = codingAnswers[cq.id] ?? {
-                  language: PROGRAMMING_LANGUAGES.PYTHON,
-                  sourceCode: LANGUAGE_STARTER_CODE.PYTHON,
-                };
-                return (
-                  <div key={cq.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 8 }}>
-                    <h4 style={{ margin: '0 0 6px' }}>
-                      Coding Q{qIdx + 1}: {cq.title} <StatusBadge value={cq.difficulty} />
-                    </h4>
-                    <p style={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>{cq.description}</p>
-                    <select
-                      value={cur.language}
-                      onChange={(e) => {
-                        const lang = e.target.value as ProgrammingLanguage;
-                        setCodingAnswers((prev) => ({
-                          ...prev,
-                          [cq.id]: { language: lang, sourceCode: LANGUAGE_STARTER_CODE[lang] },
-                        }));
-                      }}
-                      style={{ marginBottom: 8 }}
-                    >
-                      <option value="PYTHON">Python 3</option>
-                      <option value="JAVA">Java</option>
-                      <option value="CPP">C++</option>
-                    </select>
-                    <div style={{ border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
-                      <Editor
-                        height="220px"
-                        language={cur.language === 'CPP' ? 'cpp' : cur.language.toLowerCase()}
-                        value={cur.sourceCode}
-                        onChange={(val) =>
+            <ProctoringMonitor
+              assessmentId={detail.id}
+              examTitle={detail.title}
+              isSubmitted={Boolean(detail.attempt)}
+            >
+              <div className="form-grid">
+                {detail.codingQuestions.map((cq, qIdx) => {
+                  const cur = codingAnswers[cq.id] ?? {
+                    language: PROGRAMMING_LANGUAGES.PYTHON,
+                    sourceCode: LANGUAGE_STARTER_CODE.PYTHON,
+                  };
+                  return (
+                    <div key={cq.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 8 }}>
+                      <h4 style={{ margin: '0 0 6px' }}>
+                        Coding Q{qIdx + 1}: {cq.title} <StatusBadge value={cq.difficulty} />
+                      </h4>
+                      <p style={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>{cq.description}</p>
+                      <select
+                        value={cur.language}
+                        onChange={(e) => {
+                          const lang = e.target.value as ProgrammingLanguage;
                           setCodingAnswers((prev) => ({
                             ...prev,
-                            [cq.id]: { language: cur.language, sourceCode: val ?? '' },
-                          }))
-                        }
-                        options={{ minimap: { enabled: false }, fontSize: 13 }}
-                      />
+                            [cq.id]: { language: lang, sourceCode: LANGUAGE_STARTER_CODE[lang] },
+                          }));
+                        }}
+                        style={{ marginBottom: 8 }}
+                      >
+                        <option value="PYTHON">Python 3</option>
+                        <option value="JAVA">Java</option>
+                        <option value="CPP">C++</option>
+                      </select>
+                      <div style={{ border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
+                        <Editor
+                          height="220px"
+                          language={cur.language === 'CPP' ? 'cpp' : cur.language.toLowerCase()}
+                          value={cur.sourceCode}
+                          onChange={(val) =>
+                            setCodingAnswers((prev) => ({
+                              ...prev,
+                              [cq.id]: { language: cur.language, sourceCode: val ?? '' },
+                            }))
+                          }
+                          options={{ minimap: { enabled: false }, fontSize: 13 }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {detail.mcqs.map((m, idx) => (
+                  <div key={m.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 8 }}>
+                    <div style={{ marginBottom: 8 }}>
+                      <strong>MCQ {idx + 1}:</strong> {m.questionText}
+                    </div>
+                    <div className="form-grid" style={{ gap: 6 }}>
+                      {m.options.map((opt, optIdx) => (
+                        <label key={optIdx} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
+                          <input
+                            type="radio"
+                            name={`assess-mcq-${m.id}`}
+                            checked={mcqAnswers[String(m.id)] === optIdx}
+                            onChange={() =>
+                              setMcqAnswers((prev) => ({ ...prev, [String(m.id)]: optIdx }))
+                            }
+                          />
+                          <span>{opt}</span>
+                        </label>
+                      ))}
                     </div>
                   </div>
-                );
-              })}
+                ))}
 
-              {detail.mcqs.map((m, idx) => (
-                <div key={m.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 8 }}>
-                  <div style={{ marginBottom: 8 }}>
-                    <strong>MCQ {idx + 1}:</strong> {m.questionText}
+                {submitMutation.error && (
+                  <div className="error-text">
+                    {submitMutation.error instanceof Error
+                      ? submitMutation.error.message
+                      : 'Submission failed'}
                   </div>
-                  <div className="form-grid" style={{ gap: 6 }}>
-                    {m.options.map((opt, optIdx) => (
-                      <label key={optIdx} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
-                        <input
-                          type="radio"
-                          name={`assess-mcq-${m.id}`}
-                          checked={mcqAnswers[String(m.id)] === optIdx}
-                          onChange={() =>
-                            setMcqAnswers((prev) => ({ ...prev, [String(m.id)]: optIdx }))
-                          }
-                        />
-                        <span>{opt}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              ))}
+                )}
 
-              {submitMutation.error && (
-                <div className="error-text">
-                  {submitMutation.error instanceof Error
-                    ? submitMutation.error.message
-                    : 'Submission failed'}
-                </div>
-              )}
-
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={submitMutation.isPending}
-                onClick={() => submitMutation.mutate()}
-              >
-                {submitMutation.isPending ? 'Evaluating & Grading...' : 'Submit Assessment'}
-              </button>
-            </div>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={submitMutation.isPending}
+                  onClick={() => submitMutation.mutate()}
+                >
+                  {submitMutation.isPending ? 'Evaluating & Grading...' : 'Submit Assessment'}
+                </button>
+              </div>
+            </ProctoringMonitor>
           )}
         </Card>
       )}

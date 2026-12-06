@@ -30,6 +30,7 @@ import {
   parsePaginationParams,
 } from '../../utils/pagination';
 import { recordAuditLog } from '../audit/audit.service';
+import { getNowInTimezone } from '../../utils/timezone';
 import { updateStreakInTx } from '../submissions/submissions.service';
 
 function normalizeCell(val: unknown): string {
@@ -545,26 +546,69 @@ export async function commitStudyPlanExcel(
 export async function getStudentRoadmapControl(
   executor: Parameters<typeof queryRows>[0],
   studentId: number,
-): Promise<{ currentAcademicDay: number; allowFutureTasks: boolean; scheduleApprovalStatus: string }> {
+): Promise<{
+  currentAcademicDay: number;
+  allowFutureTasks: boolean;
+  scheduleApprovalStatus: string;
+  batchId: number | null;
+  timezone: string;
+  todayDateStr: string;
+  isSaturday: boolean;
+  isSunday: boolean;
+}> {
   const rows = await queryRows<
     RowDataPacket & {
+      batch_id: number;
+      timezone: string | null;
       current_academic_day: number;
       allow_future_tasks: number;
       schedule_approval_status: string;
     }
   >(
     executor,
-    `SELECT b.current_academic_day, b.allow_future_tasks, b.schedule_approval_status
+    `SELECT b.id AS batch_id, b.timezone, b.current_academic_day, b.allow_future_tasks, b.schedule_approval_status
      FROM student_batch_assignments sba
      INNER JOIN batches b ON b.id = sba.batch_id AND b.deleted_at IS NULL
      WHERE sba.student_id = ? AND sba.is_current = 1
      LIMIT 1`,
     [studentId],
   );
+  const row = rows[0];
+  const timezone = row?.timezone?.trim() || 'Asia/Kolkata';
+  const nowTz = getNowInTimezone(timezone);
+  const batchId = row?.batch_id ? Number(row.batch_id) : null;
+
+  let currentAcademicDay = Number(row?.current_academic_day ?? 1);
+  if (batchId) {
+    const hasCalRows = await queryRows<RowDataPacket & { cnt: number }>(
+      executor,
+      'SELECT COUNT(*) AS cnt FROM batch_academic_calendar WHERE batch_id = ?',
+      [batchId],
+    );
+    if (Number(hasCalRows[0]?.cnt ?? 0) > 0) {
+      const calRows = await queryRows<RowDataPacket & { academic_day_number: number }>(
+        executor,
+        `SELECT academic_day_number
+         FROM batch_academic_calendar
+         WHERE batch_id = ? AND calendar_date <= ? AND academic_day_number IS NOT NULL
+         ORDER BY calendar_date DESC
+         LIMIT 1`,
+        [batchId, nowTz.dateStr],
+      );
+      // Automatically tracks exact calendar day in batch timezone at midnight rollover (0 if before startDate)
+      currentAcademicDay = calRows[0] ? Number(calRows[0].academic_day_number) : 0;
+    }
+  }
+
   return {
-    currentAcademicDay: Number(rows[0]?.current_academic_day ?? 1),
-    allowFutureTasks: Boolean(rows[0]?.allow_future_tasks),
-    scheduleApprovalStatus: String(rows[0]?.schedule_approval_status ?? 'NONE'),
+    currentAcademicDay,
+    allowFutureTasks: Boolean(row?.allow_future_tasks),
+    scheduleApprovalStatus: String(row?.schedule_approval_status ?? 'NONE'),
+    batchId,
+    timezone,
+    todayDateStr: nowTz.dateStr,
+    isSaturday: nowTz.isSaturday,
+    isSunday: nowTz.isSunday,
   };
 }
 
@@ -606,6 +650,8 @@ export async function listStudentStudyPlan(studentId: number, rawQuery: unknown)
   if (!control.allowFutureTasks) {
     conditions.push('ssp.academic_day_number <= ?');
     values.push(control.currentAcademicDay);
+    conditions.push('(ssp.scheduled_date IS NULL OR ssp.scheduled_date <= ?)');
+    values.push(control.todayDateStr);
   }
   if (params.status) {
     conditions.push('ssp.status = ?');

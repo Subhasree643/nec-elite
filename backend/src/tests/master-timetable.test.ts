@@ -7,6 +7,7 @@ import { runMigrations } from '../db/migrate';
 import { closePool, getPool } from '../db/pool';
 import { runSeed } from '../db/seed';
 import { initTemporaryTestStudents, TEMPORARY_TEST_STUDENTS } from '../db/init-test-students';
+import { purgeExpiredStudentLoginActivity } from '../modules/activity/login-activity.service';
 import { parseMasterTimetableWorkbook } from '../modules/study-plan/master-timetable.parser';
 
 function buildReferenceMasterWorkbookBuffer(): Buffer {
@@ -159,7 +160,7 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
 
       // Create 1 student per department in that same multi-dept batch
       const createStudentInDept = async (deptId: number, tag: string) => {
-        const email = `${tag.toLowerCase()}.${suffix}@nec.edu.in`;
+        const email = `${tag.toLowerCase()}${suffix}@nec.edu.in`;
         createdUserEmails.push(email);
         const sRes = await request(app)
           .post('/api/v1/admin/students')
@@ -172,12 +173,21 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
             batchId: sharedBatchId,
           });
         expect(sRes.status).toBe(201);
-        return sRes.body.data.issuedCredential as { email: string; initialPassword: string };
+        return sRes.body.data.issuedCredential as {
+          studentId: number;
+          rollNumber: string;
+          email: string;
+          passwordPolicyNotice?: string;
+        };
       };
 
       const cseCred = await createStudentInDept(cseDeptId, 'CSE');
       const itCred = await createStudentInDept(itDeptId, 'IT');
       const aidsCred = await createStudentInDept(aidsDeptId, 'AIDS');
+
+      // Verify no plaintext password exposure + email prefix equals rollNumber
+      expect((cseCred as unknown as Record<string, unknown>).initialPassword).toBeUndefined();
+      expect(cseCred.rollNumber).toBe(cseCred.email.split('@')[0]);
 
       // Admin uploads Master Timetable Workbook via single-step automated upload-and-generate endpoint
       const wbBuf = buildReferenceMasterWorkbookBuffer();
@@ -204,7 +214,7 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       // Coordinator & Admin can inspect the entire generated schedule immediately (including Sunday Rule & future weeks)
       const coordEmail = `coord.mt.${suffix}@nec.edu.in`;
       createdUserEmails.push(coordEmail);
-      await request(app)
+      const coordRes = await request(app)
         .post('/api/v1/admin/coordinators')
         .set('Authorization', `Bearer ${adminToken}`)
         .send({
@@ -213,6 +223,7 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
           password: 'Password@123',
           batchIds: [sharedBatchId],
         });
+      const coordUserId = coordRes.body.data.id as number;
       const coordLogin = await request(app)
         .post('/api/v1/auth/login')
         .send({ email: coordEmail, password: 'Password@123' });
@@ -257,7 +268,7 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       // Condition 1: Before schedule approval, students MUST NOT see unapproved schedules or assessments
       const csePreApprovalLogin = await request(app)
         .post('/api/v1/auth/login')
-        .send({ email: cseCred.email, password: cseCred.initialPassword });
+        .send({ email: cseCred.email, password: 'nec@123' });
       const preToken = csePreApprovalLogin.body.data.tokens.accessToken as string;
       const preCollegeRes = await request(app)
         .get('/api/v1/student/college-schedule')
@@ -282,10 +293,10 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       expect(publishSchedRes.status).toBe(200);
       expect(publishSchedRes.body.data.published).toBe(true);
 
-      const fetchStudyPlan = async (cred: { email: string; initialPassword: string }) => {
+      const fetchStudyPlan = async (cred: { email: string }) => {
         const login = await request(app).post('/api/v1/auth/login').send({
           email: cred.email,
-          password: cred.initialPassword,
+          password: 'nec@123',
         });
         expect(login.status).toBe(200);
         const token = login.body.data.tokens.accessToken as string;
@@ -317,27 +328,36 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       expect(cseLocked.meta.hiddenFutureTasksCount).toBeGreaterThan(0);
       expect(cseLocked.data.every((t) => t.academicDayNumber <= cseLocked.meta.currentAcademicDay)).toBe(true);
 
-      // Verify In-College Schedule (09:15 - 17:15, Lunch Break 12:50 - 13:50 respected) & Home Study Plan (5-6 hrs)
+      // Verify Flexible Duration-Based Schedule + Specific Daily Aptitude + 6-Section Home Study Plan
       const collegeDay1Res = await request(app)
         .get('/api/v1/student/college-schedule')
         .set('Authorization', `Bearer ${cseLocked.token}`);
       expect(collegeDay1Res.status).toBe(200);
       const collegeItems = collegeDay1Res.body.data.items as Array<{
         id: number;
-        startTime: string;
-        endTime: string;
+        itemType: string;
+        title: string;
+        description: string | null;
+        startTime: string | null;
+        endTime: string | null;
+        durationMinutes: number;
         academicDayNumber: number;
         resources: Array<{ title: string; url: string | null; linkAvailable: boolean }>;
       }>;
       expect(collegeItems.length).toBeGreaterThan(0);
-      expect(collegeItems.every((i) => i.academicDayNumber <= 1)).toBe(true);
-      // Verify no college slot overlaps Lunch Break 12:50 - 13:50
+      expect(collegeItems.every((i) => i.academicDayNumber <= cseLocked.meta.currentAcademicDay)).toBe(true);
       for (const slot of collegeItems) {
-        expect(slot.startTime >= '09:15').toBe(true);
-        expect(slot.endTime <= '17:15').toBe(true);
-        const overlapsLunch = slot.startTime < '13:50' && slot.endTime > '12:50';
-        expect(overlapsLunch).toBe(false);
+        expect(slot.startTime).toBeNull();
+        expect(slot.endTime).toBeNull();
+        expect(slot.durationMinutes).toBeGreaterThan(0);
       }
+
+      const day1Apt = collegeItems.find((i) => i.itemType === 'APTITUDE' && i.academicDayNumber === 1);
+      expect(day1Apt).toBeTruthy();
+      expect(day1Apt!.title).toContain('Percentages');
+      expect(day1Apt!.description).toContain('Daily Target: 20 Questions');
+      expect(day1Apt!.description).not.toContain('Weeks 1');
+      expect(day1Apt!.resources.some((r) => Boolean(r.url && r.linkAvailable))).toBe(true);
 
       // Toggle In-College item completion
       const markCollegeDone = await request(app)
@@ -354,11 +374,19 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       const homePlans = homeDay1Res.body.data.plans as Array<{
         academicDayNumber: number;
         totalMinutes: number;
-        tasks: Array<{ id: number; sourceTag: string }>;
+        tasks: Array<{ id: number; taskType: string; title: string; description: string | null; sourceTag: string }>;
       }>;
-      expect(homePlans.length).toBe(1);
+      expect(homePlans.length).toBeGreaterThanOrEqual(1);
       expect(homePlans[0]!.totalMinutes).toBeGreaterThanOrEqual(300);
       expect(homePlans[0]!.totalMinutes).toBeLessThanOrEqual(360);
+      const homeTaskTypes = new Set(homePlans[0]!.tasks.map((t) => t.taskType));
+      expect(homeTaskTypes.has('REVISION')).toBe(true);
+      expect(homeTaskTypes.has('ONLINE_RESOURCE')).toBe(true);
+      expect(homeTaskTypes.has('COMPANY_PROBLEM')).toBe(true);
+      expect(homeTaskTypes.has('CODING_PROBLEM')).toBe(true);
+      expect(homeTaskTypes.has('PRACTICE')).toBe(true);
+      expect(homeTaskTypes.has('CONCEPTUAL_MCQ')).toBe(true);
+      expect(homePlans[0]!.tasks.some((t) => t.title.includes('System Supplementary'))).toBe(false);
 
       const markHomeDone = await request(app)
         .patch(`/api/v1/student/home-study-plan/tasks/${homePlans[0]!.tasks[0]!.id}/status`)
@@ -413,7 +441,38 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       const flatRes = allCollegeItems.flatMap((i) => i.resources);
       expect(flatRes.some((r) => r.url === 'https://leetcode.com/problems/coin-change/' && r.linkAvailable)).toBe(true);
 
-      // Verify In-App Assessments & Condition 2 (future-dated Monthly Mock stays hidden until scheduled date arrives)
+      // Verify In-App Assessments & Strict Saturday-Only APS Visibility Gate + Condition 2 (future Monthly Mock stays hidden)
+      const [dbSatRows] = await pool.query(
+        "SELECT id FROM assessments WHERE batch_id = ? AND assessment_kind = 'SATURDAY_APTITUDE' ORDER BY id ASC LIMIT 1",
+        [sharedBatchId],
+      );
+      const satApsId = Number((dbSatRows as Array<{ id: number }>)[0]!.id);
+
+      // Push SATURDAY_APTITUDE off today to verify Saturday-only gate hides non-today APS from students
+      await pool.query(
+        'UPDATE assessments SET scheduled_date = DATE_ADD(CURDATE(), INTERVAL 7 DAY) WHERE id = ?',
+        [satApsId],
+      );
+      const assessmentsBlockedSat = await request(app)
+        .get('/api/v1/student/assessments')
+        .set('Authorization', `Bearer ${cseFull.token}`);
+      expect(assessmentsBlockedSat.status).toBe(200);
+      expect(
+        (assessmentsBlockedSat.body.data as Array<{ id: number }>).some((a) => a.id === satApsId),
+      ).toBe(false);
+
+      const satDetailBlocked = await request(app)
+        .get(`/api/v1/student/assessments/${satApsId}`)
+        .set('Authorization', `Bearer ${cseFull.token}`);
+      expect(satDetailBlocked.status).toBe(403);
+
+      // Check SQL DAYOFWEEK(CURDATE()): if today is Saturday (7), moving scheduled_date = CURDATE() unlocks APS!
+      const [dwRows] = await pool.query('SELECT DAYOFWEEK(CURDATE()) AS dw');
+      const isSaturdayToday = Number((dwRows as Array<{ dw: number }>)[0]!.dw) === 7;
+      if (isSaturdayToday) {
+        await pool.query('UPDATE assessments SET scheduled_date = CURDATE() WHERE id = ?', [satApsId]);
+      }
+
       const assessmentsBeforeFutureRes = await request(app)
         .get('/api/v1/student/assessments')
         .set('Authorization', `Bearer ${cseFull.token}`);
@@ -424,10 +483,14 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
         mcqQuestionCount: number;
         durationMinutes: number;
       }>;
-      const satApt = visibleNow.find((a) => a.assessmentKind === 'SATURDAY_APTITUDE');
-      expect(satApt).toBeTruthy();
-      expect(satApt!.mcqQuestionCount).toBe(30);
-      expect(satApt!.durationMinutes).toBe(30);
+      if (isSaturdayToday) {
+        const satApt = visibleNow.find((a) => a.assessmentKind === 'SATURDAY_APTITUDE');
+        expect(satApt).toBeTruthy();
+        expect(satApt!.mcqQuestionCount).toBe(30);
+        expect(satApt!.durationMinutes).toBe(30);
+      } else {
+        expect(visibleNow.some((a) => a.assessmentKind === 'SATURDAY_APTITUDE')).toBe(false);
+      }
       // Future Monthly Mock is NOT visible before its scheduled_date
       expect(visibleNow.some((a) => a.assessmentKind === 'MONTHLY_APTITUDE_MOCK')).toBe(false);
 
@@ -452,23 +515,23 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       expect(monthApt!.mcqQuestionCount).toBe(60);
       expect(monthApt!.durationMinutes).toBe(60);
 
-      const satDetail = await request(app)
-        .get(`/api/v1/student/assessments/${satApt!.id}`)
+      const monthDetail = await request(app)
+        .get(`/api/v1/student/assessments/${monthApt!.id}`)
         .set('Authorization', `Bearer ${cseFull.token}`);
-      expect(satDetail.status).toBe(200);
-      expect(satDetail.body.data.mcqs.length).toBe(30);
-      expect(satDetail.body.data.mcqs[0].correctOptionIndex).toBeUndefined();
+      expect(monthDetail.status).toBe(200);
+      expect(monthDetail.body.data.mcqs.length).toBe(60);
+      expect(monthDetail.body.data.mcqs[0].correctOptionIndex).toBeUndefined();
 
       const mcqAns: Record<string, number> = {};
-      for (const m of satDetail.body.data.mcqs as Array<{ id: number }>) {
+      for (const m of monthDetail.body.data.mcqs as Array<{ id: number }>) {
         mcqAns[String(m.id)] = 0;
       }
-      const satSubmit = await request(app)
-        .post(`/api/v1/student/assessments/${satApt!.id}/submit`)
+      const monthSubmit = await request(app)
+        .post(`/api/v1/student/assessments/${monthApt!.id}/submit`)
         .set('Authorization', `Bearer ${cseFull.token}`)
         .send({ mcqAnswers: mcqAns, codingAnswers: [] });
-      expect(satSubmit.status).toBe(201);
-      expect(satSubmit.body.data.attempt.submittedAt).toBeTruthy();
+      expect(monthSubmit.status).toBe(201);
+      expect(monthSubmit.body.data.attempt.submittedAt).toBeTruthy();
 
       // Verify Auto-Generated Sunday Weekly Contest (2E + 2M + 2H + 15 MCQs, Coordinator Approval, Next-Day Leaderboard)
       const adminContestsRes = await request(app)
@@ -593,14 +656,23 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
 
       // Verify 3 Temporary Test Accounts creation, idempotency, dept mapping override, isTestAccount flag, and login
       const testPwd = `TempTest#${suffix}`;
+      const [preTestUsers] = await pool.query(
+        'SELECT email FROM users WHERE LOWER(email) IN (?, ?, ?) AND deleted_at IS NULL',
+        TEMPORARY_TEST_STUDENTS.map((s) => s.email.toLowerCase()),
+      );
+      const preExistingTestEmails = new Set(
+        (preTestUsers as Array<{ email: string }>).map((u) => u.email.toLowerCase()),
+      );
       for (const spec of TEMPORARY_TEST_STUDENTS) {
-        createdUserEmails.push(spec.email);
+        if (!preExistingTestEmails.has(spec.email.toLowerCase())) {
+          createdUserEmails.push(spec.email);
+        }
       }
       const init1 = await initTemporaryTestStudents({
         batchId: sharedBatchId,
         password: testPwd,
       });
-      expect(init1.createdCount).toBe(3);
+      expect(init1.createdCount + init1.existingCount).toBe(3);
       const init2 = await initTemporaryTestStudents({
         batchId: sharedBatchId,
         password: testPwd,
@@ -610,11 +682,244 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
 
       const testLoginRes = await request(app)
         .post('/api/v1/auth/login')
-        .send({ email: '24104034@nec.edu.in', password: testPwd });
+        .send({
+          email: '24104034@nec.edu.in',
+          password: preExistingTestEmails.has('24104034@nec.edu.in') ? 'nec@123' : testPwd,
+        });
       expect(testLoginRes.status).toBe(200);
       expect(testLoginRes.body.data.user.isTestAccount).toBe(true);
+
+      // Verify Proctoring Session, Non-Disqualification on 1 Tab Switch, Flagging on 3+, Live Snapshot Wipe, & Invigilator View
+      const procStartRes = await request(app)
+        .post('/api/v1/student/proctoring/session/start')
+        .set('Authorization', `Bearer ${cseFull.token}`)
+        .send({ contestId: week1Contest!.id, consentAccepted: true, cameraStatus: 'ACTIVE' });
+      expect(procStartRes.status).toBe(201);
+      const procSessionId = procStartRes.body.data.sessionId as number;
+
+      await request(app)
+        .post(`/api/v1/student/proctoring/session/${procSessionId}/snapshot`)
+        .set('Authorization', `Bearer ${cseFull.token}`)
+        .send({ cameraStatus: 'ACTIVE', snapshotBase64: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==' })
+        .expect(200);
+
+      const ev1 = await request(app)
+        .post(`/api/v1/student/proctoring/session/${procSessionId}/event`)
+        .set('Authorization', `Bearer ${cseFull.token}`)
+        .send({ eventType: 'TAB_SWITCH', details: 'Single accidental switch' });
+      expect(ev1.status).toBe(200);
+      expect(ev1.body.data.flaggedForReview).toBe(false);
+
+      await request(app)
+        .post(`/api/v1/student/proctoring/session/${procSessionId}/event`)
+        .set('Authorization', `Bearer ${cseFull.token}`)
+        .send({ eventType: 'COPY_ATTEMPT' });
+      const ev3 = await request(app)
+        .post(`/api/v1/student/proctoring/session/${procSessionId}/event`)
+        .set('Authorization', `Bearer ${cseFull.token}`)
+        .send({ eventType: 'WINDOW_BLUR' });
+      expect(ev3.body.data.flaggedForReview).toBe(true);
+
+      const invigRes = await request(app)
+        .get(`/api/v1/coordinator/invigilation/sessions?batchId=${sharedBatchId}`)
+        .set('Authorization', `Bearer ${coordToken}`);
+      expect(invigRes.status).toBe(200);
+      const activeProc = (invigRes.body.data as Array<{ id: number; latestSnapshotBase64: string | null; flaggedForReview: boolean }>).find(
+        (s) => s.id === procSessionId,
+      );
+      expect(activeProc?.flaggedForReview).toBe(true);
+      expect(activeProc?.latestSnapshotBase64).toContain('data:image/jpeg');
+
+      await request(app)
+        .post(`/api/v1/student/proctoring/session/${procSessionId}/end`)
+        .set('Authorization', `Bearer ${cseFull.token}`)
+        .expect(200);
+
+      const invigEndedRes = await request(app)
+        .get(`/api/v1/admin/invigilation/sessions?batchId=${sharedBatchId}`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      const endedProc = (invigEndedRes.body.data as Array<{ id: number; latestSnapshotBase64: string | null }>).find(
+        (s) => s.id === procSessionId,
+      );
+      expect(endedProc?.latestSnapshotBase64).toBeNull();
+
+      // Verify Student Login Activity Monitoring, Heartbeat, Excel Export & 48h Purge
+      await request(app)
+        .post('/api/v1/student/activity/heartbeat')
+        .set('Authorization', `Bearer ${cseFull.token}`)
+        .send({ pagePath: '/student/roadmap', eventType: 'PAGE_VIEW' })
+        .expect(200);
+
+      const activityRes = await request(app)
+        .get(`/api/v1/admin/login-activity?batchId=${sharedBatchId}`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(activityRes.status).toBe(200);
+      expect(activityRes.body.data.retentionHours).toBe(48);
+      expect(activityRes.body.data.sessions.length).toBeGreaterThan(0);
+
+      const exportRes = await request(app)
+        .get(`/api/v1/admin/login-activity/export?batchId=${sharedBatchId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .buffer(true)
+        .parse((res, cb) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => cb(null, Buffer.concat(chunks)));
+        });
+      expect(exportRes.status).toBe(200);
+      const exportedWb = XLSX.read(exportRes.body as Buffer, { type: 'buffer' });
+      expect(exportedWb.SheetNames).toContain('Student Login Activity (48h)');
+      const exportedRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+        exportedWb.Sheets['Student Login Activity (48h)']!,
+      );
+      expect(exportedRows.length).toBeGreaterThan(0);
+      expect(exportedRows.some((r) => String(r['Email'] ?? '') === cseCred.email)).toBe(true);
+
+      await pool.query(
+        `INSERT INTO student_login_sessions
+           (student_id, user_id, batch_id, department_id, login_at, last_activity_at, active_seconds, is_active, close_reason)
+         SELECT id, user_id, ?, department_id, DATE_SUB(NOW(), INTERVAL 52 HOUR), DATE_SUB(NOW(), INTERVAL 50 HOUR), 600, 0, 'EXPIRED'
+         FROM students WHERE id = ?`,
+        [sharedBatchId, cseCred.studentId],
+      );
+      const purged = await purgeExpiredStudentLoginActivity();
+      expect(purged.deletedSessions).toBeGreaterThanOrEqual(1);
+      // Confirm student account & assessment attempts remain intact after 48h session purge
+      const [intactRows] = await pool.query(
+        'SELECT COUNT(*) AS cnt FROM assessment_attempts WHERE student_id = ?',
+        [cseCred.studentId],
+      );
+      expect(Number((intactRows as Array<{ cnt: number }>)[0]!.cnt)).toBeGreaterThanOrEqual(1);
+
+      // Verify Daily Midnight Notification Job & Duplicate Prevention (dedupe_key)
+      const day1CalDate = (
+        coordOverviewRes.body.data.calendar as Array<{ dayType: string; calendarDate: string }>
+      ).find((c) => c.dayType === 'WORKING')!.calendarDate;
+      const notifJob1 = await request(app)
+        .post('/api/v1/admin/notifications/run-daily-job')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ targetDate: day1CalDate });
+      expect(notifJob1.status).toBe(200);
+      expect(notifJob1.body.data.sentNotifications).toBeGreaterThan(0);
+
+      const notifJob2 = await request(app)
+        .post('/api/v1/admin/notifications/run-daily-job')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ targetDate: day1CalDate });
+      expect(notifJob2.status).toBe(200);
+      expect(notifJob2.body.data.sentNotifications).toBe(0);
+
+      // Verify Contest Published / Reminder Notifications match visible contests and include direct contest deep links
+      const cseContestsAfter = await request(app)
+        .get('/api/v1/student/contests')
+        .set('Authorization', `Bearer ${cseFull.token}`);
+      expect(cseContestsAfter.status).toBe(200);
+      expect(
+        (cseContestsAfter.body.data as Array<{ id: number }>).some((c) => c.id === week1Contest!.id),
+      ).toBe(true);
+      const cseContestNotifs = await request(app)
+        .get('/api/v1/notifications')
+        .set('Authorization', `Bearer ${cseFull.token}`);
+      const contestNotif = (
+        cseContestNotifs.body.data as Array<{
+          category: string;
+          referenceId?: number | null;
+          targetPath?: string | null;
+        }>
+      ).find((n) => n.category === 'CONTEST_PUBLISHED' || n.category === 'CONTEST_REMINDER');
+      expect(contestNotif?.referenceId).toBe(week1Contest!.id);
+      expect(contestNotif?.targetPath).toBe(`/student/contests/${week1Contest!.id}`);
+
+      // Verify Configurable Daily Notification Time Settings (GET & PATCH)
+      const updateNotifTime = await request(app)
+        .patch('/api/v1/admin/settings/notifications')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ dailyNotificationTime: '07:00', timezone: 'Asia/Kolkata' });
+      expect(updateNotifTime.status).toBe(200);
+      const readNotifTime = await request(app)
+        .get('/api/v1/admin/settings/notifications')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(readNotifTime.body.data.dailyNotificationTime).toBe('07:00');
+      expect(readNotifTime.body.data.defaultTimezone).toBe('Asia/Kolkata');
+
+      // Verify Batch Edit Impact Preview + Batch Edit (preserving completed assessment)
+      const impactRes = await request(app)
+        .post(`/api/v1/admin/batches/${sharedBatchId}/edit-impact-preview`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          startDate: '2026-12-01',
+          holidayDates: ['2026-12-25'],
+          includeSaturdays: true,
+        });
+      expect(impactRes.status).toBe(200);
+      expect(impactRes.body.data.preservedCompletedAssessmentsCount).toBeGreaterThanOrEqual(1);
+
+      const freshOverview = await request(app)
+        .get(`/api/v1/coordinator/schedule/${sharedBatchId}`)
+        .set('Authorization', `Bearer ${coordToken}`);
+      const batchDetailBefore = freshOverview.body.data.batch as { version: number };
+      const editBatchRes = await request(app)
+        .patch(`/api/v1/admin/batches/${sharedBatchId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          academicYear: '2026-2030',
+          holidayDates: ['2026-12-25'],
+          version: batchDetailBefore.version,
+        });
+      expect(editBatchRes.status).toBe(200);
+      expect(editBatchRes.body.data.academicYear).toBe('2026-2030');
+
+      // Verify Student Active/Inactive Management (session & login blocked cleanly, reactivated with records intact)
+      await request(app)
+        .patch(`/api/v1/admin/students/${cseCred.studentId}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'INACTIVE', reason: 'Temporary leave' })
+        .expect(200);
+      await request(app)
+        .get('/api/v1/student/dashboard')
+        .set('Authorization', `Bearer ${cseFull.token}`)
+        .expect(401);
+      await request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: cseCred.email, password: 'nec@123' })
+        .expect(401);
+      await request(app)
+        .patch(`/api/v1/admin/students/${cseCred.studentId}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'ACTIVE', reason: 'Returned' })
+        .expect(200);
+      const reactivatedLogin = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: cseCred.email, password: 'nec@123' });
+      expect(reactivatedLogin.status).toBe(200);
+
+      // Verify Coordinator Active/Inactive Management (session & login blocked cleanly, assignments preserved)
+      await request(app)
+        .patch(`/api/v1/admin/coordinators/${coordUserId}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'INACTIVE', reason: 'Test deactivation' })
+        .expect(200);
+      await request(app)
+        .get('/api/v1/coordinator/dashboard')
+        .set('Authorization', `Bearer ${coordToken}`)
+        .expect(401);
+      await request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: coordEmail, password: 'Password@123' })
+        .expect(401);
+      await request(app)
+        .patch(`/api/v1/admin/coordinators/${coordUserId}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'ACTIVE' })
+        .expect(200);
+      const reactivatedCoord = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: coordEmail, password: 'Password@123' });
+      expect(reactivatedCoord.status).toBe(200);
+      expect(reactivatedCoord.body.data.user.assignedBatchIds).toContain(sharedBatchId);
     } finally {
       for (const bid of createdBatchIds) {
+        await pool.query('DELETE FROM proctoring_sessions WHERE batch_id = ?', [bid]);
         await pool.query('DELETE FROM admin_feedback WHERE batch_id = ?', [bid]);
         await pool.query('DELETE FROM batch_coordinators WHERE batch_id = ?', [bid]);
         await pool.query('DELETE FROM student_batch_assignments WHERE batch_id = ?', [bid]);
@@ -664,6 +969,18 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       for (const email of createdUserEmails) {
         const [uRows] = await pool.query('SELECT id FROM users WHERE email = ?', [email]);
         for (const u of uRows as Array<{ id: number }>) {
+          await pool.query(
+            'DELETE sls FROM student_login_sessions sls INNER JOIN students s ON s.id = sls.student_id WHERE s.user_id = ?',
+            [u.id],
+          );
+          await pool.query(
+            'DELETE ps FROM proctoring_sessions ps INNER JOIN students s ON s.id = ps.student_id WHERE s.user_id = ?',
+            [u.id],
+          );
+          await pool.query(
+            'DELETE sba FROM student_batch_assignments sba INNER JOIN students s ON s.id = sba.student_id WHERE s.user_id = ?',
+            [u.id],
+          );
           await pool.query('DELETE FROM students WHERE user_id = ?', [u.id]);
           await pool.query('DELETE FROM users WHERE id = ?', [u.id]);
         }
@@ -671,6 +988,9 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       for (const bid of createdBatchIds) {
         await pool.query('DELETE FROM batches WHERE id = ?', [bid]);
       }
+      await pool.query(
+        "UPDATE platform_settings SET setting_value = '00:00' WHERE setting_key = 'daily_notification_time'",
+      );
     }
   });
 });

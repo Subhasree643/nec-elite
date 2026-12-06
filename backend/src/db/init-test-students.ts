@@ -1,7 +1,6 @@
-import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { RowDataPacket } from 'mysql2/promise';
-import { ROLES, USER_STATUS } from '@nec-elite/constants';
+import { DEFAULT_STUDENT_PASSWORD, ROLES, USER_STATUS } from '@nec-elite/constants';
 import { env } from '../config/env';
 import { runMigrations } from './migrate';
 import { closePool, executeStatement, queryRows, withTransaction } from './pool';
@@ -35,7 +34,6 @@ export interface InitTestStudentsResult {
   createdCount: number;
   existingCount: number;
   resetCount: number;
-  generatedOneTimePassword?: string;
 }
 
 export async function initTemporaryTestStudents(options?: {
@@ -50,9 +48,7 @@ export async function initTemporaryTestStudents(options?: {
   const resolvedPassword =
     options?.password?.trim() ||
     env.TEST_STUDENT_INITIAL_PASSWORD?.trim() ||
-    crypto.randomBytes(9).toString('base64url');
-  const usedGeneratedRandom =
-    !options?.password?.trim() && !env.TEST_STUDENT_INITIAL_PASSWORD?.trim();
+    DEFAULT_STUDENT_PASSWORD;
 
   const passwordHash = await bcrypt.hash(resolvedPassword, 12);
 
@@ -212,7 +208,6 @@ export async function initTemporaryTestStudents(options?: {
       createdCount,
       existingCount,
       resetCount,
-      ...(usedGeneratedRandom ? { generatedOneTimePassword: resolvedPassword } : {}),
     };
   });
 }
@@ -236,11 +231,6 @@ if (require.main === module) {
         existingCount: res.existingCount,
         resetCount: res.resetCount,
       });
-      if (res.generatedOneTimePassword) {
-        console.log(
-          `One-time generated test password (set TEST_STUDENT_INITIAL_PASSWORD in .env to specify your own): ${res.generatedOneTimePassword}`,
-        );
-      }
     })
     .catch((err) => {
       console.error('Failed to initialize temporary test students:', err);

@@ -2,6 +2,10 @@ import { Router } from 'express';
 import { RowDataPacket } from 'mysql2/promise';
 import { ROLES } from '@nec-elite/constants';
 import {
+  proctoringEventSchema,
+  proctoringSnapshotSchema,
+  proctoringStartSchema,
+  studentHeartbeatSchema,
   studentSelfProfileUpdateSchema,
   submitAssessmentSchema,
   submitCodeSchema,
@@ -11,11 +15,18 @@ import {
 import { executeStatement, getPool, queryRows, withTransaction } from '../../db/pool';
 import { authenticate, authorizeRoles, validateBody } from '../../middleware/auth';
 import { asyncHandler, ForbiddenError, NotFoundError } from '../../utils/errors';
+import { recordStudentHeartbeat } from '../activity/login-activity.service';
 import {
   completeStudentActivity,
   getAiPracticeRecommendations,
   getStudentAnalytics,
 } from '../analytics/analytics.service';
+import {
+  endProctoringSession,
+  recordProctoringEvent,
+  startProctoringSession,
+  uploadProctoringSnapshot,
+} from '../proctoring/proctoring.service';
 import {
   getStudentAssessmentDetail,
   listStudentAssessments,
@@ -385,5 +396,51 @@ studentRouter.patch(
       }
     });
     res.json({ success: true, data: { updated: true } });
+  }),
+);
+
+// Session Activity Heartbeat (48h retention & accurate active-usage tracking)
+studentRouter.post(
+  '/activity/heartbeat',
+  validateBody(studentHeartbeatSchema),
+  asyncHandler(async (req, res) => {
+    const data = await recordStudentHeartbeat(req.user!, req.body);
+    res.json({ success: true, data });
+  }),
+);
+
+// Assessment & Contest Proctoring + Webcam Invigilation
+studentRouter.post(
+  '/proctoring/session/start',
+  validateBody(proctoringStartSchema),
+  asyncHandler(async (req, res) => {
+    const data = await startProctoringSession(req.user!, req.body);
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+studentRouter.post(
+  '/proctoring/session/:id/event',
+  validateBody(proctoringEventSchema),
+  asyncHandler(async (req, res) => {
+    const data = await recordProctoringEvent(req.user!, Number(req.params.id), req.body);
+    res.json({ success: true, data });
+  }),
+);
+
+studentRouter.post(
+  '/proctoring/session/:id/snapshot',
+  validateBody(proctoringSnapshotSchema),
+  asyncHandler(async (req, res) => {
+    const data = await uploadProctoringSnapshot(req.user!, Number(req.params.id), req.body);
+    res.json({ success: true, data });
+  }),
+);
+
+studentRouter.post(
+  '/proctoring/session/:id/end',
+  asyncHandler(async (req, res) => {
+    const data = await endProctoringSession(req.user!, Number(req.params.id));
+    res.json({ success: true, data });
   }),
 );

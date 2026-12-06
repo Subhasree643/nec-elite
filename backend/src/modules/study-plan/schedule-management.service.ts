@@ -277,8 +277,8 @@ export async function getBatchScheduleOverview(
       courseName: r.course_name ? String(r.course_name) : null,
       academicDayNumber: Number(r.academic_day_number),
       scheduledDate: fmtDate(r.scheduled_date)!,
-      startTime: String(r.start_time).slice(0, 5),
-      endTime: String(r.end_time).slice(0, 5),
+      startTime: r.start_time ? String(r.start_time).slice(0, 5) : null,
+      endTime: r.end_time ? String(r.end_time).slice(0, 5) : null,
       durationMinutes: Number(r.duration_minutes),
       slotOrder: Number(r.slot_order),
       itemType: String(r.item_type),
@@ -389,8 +389,8 @@ export async function editCollegeScheduleItem(
   body: {
     title?: string;
     description?: string | null;
-    startTime?: string;
-    endTime?: string;
+    startTime?: string | null;
+    endTime?: string | null;
     durationMinutes?: number;
     slotOrder?: number;
     itemType?: string;
@@ -410,13 +410,24 @@ export async function editCollegeScheduleItem(
     const batchId = Number(prev.batch_id);
     assertBatchScope(actor, batchId);
 
-    const nextStart = body.startTime ? `${body.startTime}:00` : String(prev.start_time);
-    const nextEnd = body.endTime ? `${body.endTime}:00` : String(prev.end_time);
-    if (nextStart >= nextEnd) {
+    const nextStart =
+      body.startTime === null
+        ? null
+        : body.startTime
+          ? `${body.startTime}:00`
+          : prev.start_time
+            ? String(prev.start_time)
+            : null;
+    const nextEnd =
+      body.endTime === null
+        ? null
+        : body.endTime
+          ? `${body.endTime}:00`
+          : prev.end_time
+            ? String(prev.end_time)
+            : null;
+    if (nextStart && nextEnd && nextStart >= nextEnd) {
       throw new ValidationError('endTime must be strictly after startTime');
-    }
-    if (nextStart < '13:50:00' && nextEnd > '12:50:00') {
-      throw new ValidationError('College activities cannot overlap lunch break (12:50 - 13:50)');
     }
 
     await executeStatement(
@@ -452,8 +463,8 @@ export async function editCollegeScheduleItem(
       actionType: 'EDIT_COLLEGE_ITEM',
       previousValue: {
         title: prev.title,
-        startTime: String(prev.start_time).slice(0, 5),
-        endTime: String(prev.end_time).slice(0, 5),
+        startTime: prev.start_time ? String(prev.start_time).slice(0, 5) : null,
+        endTime: prev.end_time ? String(prev.end_time).slice(0, 5) : null,
         durationMinutes: Number(prev.duration_minutes),
         slotOrder: Number(prev.slot_order),
       },
@@ -482,8 +493,8 @@ export async function addCollegeScheduleItem(
   body: {
     departmentId: number;
     academicDayNumber: number;
-    startTime: string;
-    endTime: string;
+    startTime?: string | null;
+    endTime?: string | null;
     durationMinutes: number;
     itemType: string;
     title: string;
@@ -494,13 +505,10 @@ export async function addCollegeScheduleItem(
 ) {
   assertBatchScope(actor, batchId);
   return withTransaction(async (conn) => {
-    const startT = `${body.startTime}:00`;
-    const endT = `${body.endTime}:00`;
-    if (startT >= endT) {
+    const startT = body.startTime ? `${body.startTime}:00` : null;
+    const endT = body.endTime ? `${body.endTime}:00` : null;
+    if (startT && endT && startT >= endT) {
       throw new ValidationError('endTime must be strictly after startTime');
-    }
-    if (startT < '13:50:00' && endT > '12:50:00') {
-      throw new ValidationError('College activities cannot overlap lunch break (12:50 - 13:50)');
     }
 
     const scheduledDate = await lookupCalendarDateForDay(conn, batchId, body.academicDayNumber);
@@ -598,7 +606,7 @@ export async function deleteCollegeScheduleItem(
       previousValue: {
         title: prev.title,
         academicDayNumber: Number(prev.academic_day_number),
-        startTime: String(prev.start_time).slice(0, 5),
+        startTime: prev.start_time ? String(prev.start_time).slice(0, 5) : null,
       },
       newValue: null,
       changedById: actor.id,

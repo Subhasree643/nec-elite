@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Card, PaginationControls, StateView, StatusBadge } from '../../components/ui/CommonUi';
@@ -133,6 +134,7 @@ export function StudentAnalyticsPage() {
 
 export function NotificationsPage() {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const [page, setPage] = useState(1);
 
   const notifQuery = useQuery({
@@ -145,6 +147,27 @@ export function NotificationsPage() {
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['notifications'] }),
   });
 
+  const handleOpenTarget = (n: {
+    id: number;
+    isRead: boolean;
+    category: string;
+    referenceId?: number | null;
+    targetPath?: string | null;
+  }) => {
+    if (!n.isRead) markRead.mutate(n.id);
+    if (n.targetPath) {
+      navigate(n.targetPath);
+    } else if (n.category.startsWith('CONTEST') && n.referenceId) {
+      navigate(`/student/contests/${n.referenceId}`);
+    } else if (n.category.startsWith('CONTEST')) {
+      navigate('/student/contests');
+    } else if (n.category.startsWith('ASSESSMENT')) {
+      navigate('/student/assessments');
+    } else if (n.category === 'DAILY_TASK_REMINDER' || n.category === 'MASTER_TIMETABLE') {
+      navigate('/student/roadmap');
+    }
+  };
+
   return (
     <Card title="Notifications">
       <StateView
@@ -153,34 +176,56 @@ export function NotificationsPage() {
         empty={notifQuery.data?.data.length === 0}
       >
         <div className="form-grid">
-          {notifQuery.data?.data.map((n) => (
-            <div
-              key={n.id}
-              style={{
-                padding: 12,
-                border: '1px solid var(--border)',
-                borderRadius: 8,
-                background: n.isRead ? '#fff' : 'var(--primary-soft)',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-              }}
-            >
-              <div>
-                <strong>{n.title}</strong> <span className="badge badge-info">{n.category}</span>
-                <div style={{ fontSize: 13, marginTop: 4 }}>{n.message}</div>
+          {notifQuery.data?.data.map((n) => {
+            const hasNav =
+              Boolean(n.targetPath) ||
+              n.category.startsWith('CONTEST') ||
+              n.category.startsWith('ASSESSMENT') ||
+              n.category === 'DAILY_TASK_REMINDER' ||
+              n.category === 'MASTER_TIMETABLE';
+            return (
+              <div
+                key={n.id}
+                onClick={hasNav ? () => handleOpenTarget(n) : undefined}
+                style={{
+                  padding: 12,
+                  border: '1px solid var(--border)',
+                  borderRadius: 8,
+                  background: n.isRead ? '#fff' : 'var(--primary-soft)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                  cursor: hasNav ? 'pointer' : 'default',
+                }}
+              >
+                <div style={{ flex: 1 }}>
+                  <strong>{n.title}</strong> <span className="badge badge-info">{n.category}</span>
+                  <div style={{ fontSize: 13, marginTop: 4 }}>{n.message}</div>
+                </div>
+                <div className="filter-group" onClick={(e) => e.stopPropagation()}>
+                  {hasNav && (
+                    <button
+                      type="button"
+                      className="btn-primary btn-sm"
+                      onClick={() => handleOpenTarget(n)}
+                    >
+                      {n.category.startsWith('CONTEST') ? 'Open Contest →' : 'Open →'}
+                    </button>
+                  )}
+                  {!n.isRead && (
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => markRead.mutate(n.id)}
+                    >
+                      Mark Read
+                    </button>
+                  )}
+                </div>
               </div>
-              {!n.isRead && (
-                <button
-                  type="button"
-                  className="btn-secondary btn-sm"
-                  onClick={() => markRead.mutate(n.id)}
-                >
-                  Mark Read
-                </button>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
         <PaginationControls pagination={notifQuery.data?.pagination} onPageChange={setPage} />
       </StateView>

@@ -24,6 +24,10 @@ export default function CoordinatorDashboardScreen() {
     queryKey: ['mobile-coord-contests'],
     queryFn: () => mobileApiClient.listCoordinatorContests({ page: 1, limit: 20 }),
   });
+  const invigilationQuery = useQuery({
+    queryKey: ['mobile-coord-invigilation'],
+    queryFn: () => mobileApiClient.listInvigilationSessions('coordinator', {}),
+  });
 
   const reviewContestMutation = useMutation({
     mutationFn: (vars: { id: number; decision: 'APPROVED' | 'REJECTED'; version: number }) =>
@@ -116,6 +120,24 @@ export default function CoordinatorDashboardScreen() {
           ))}
         </MobileCard>
       )}
+
+      <MobileCard title="Invigilator Monitor (Assessments &amp; Contests)">
+        {(invigilationQuery.data?.data ?? []).length > 0 ? (
+          (invigilationQuery.data?.data ?? []).slice(0, 10).map((s) => (
+            <View key={s.id} style={{ borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 6, gap: 4 }}>
+              <Text style={{ fontWeight: '600', fontSize: 13 }}>
+                {s.rollNumber} • {s.examTitle}
+              </Text>
+              <Text style={{ fontSize: 12, color: '#475569' }}>
+                Camera: {s.cameraStatus} • Tab Switches: {s.tabSwitchCount} • Copy/Paste: {s.copyPasteCount}
+              </Text>
+              <MobileBadge value={s.flaggedForReview ? 'FLAGGED' : 'CLEAR'} />
+            </View>
+          ))
+        ) : (
+          <Text style={{ fontSize: 12, color: '#64748b' }}>No proctoring sessions logged yet.</Text>
+        )}
+      </MobileCard>
 
       <MobileStateView
         loading={batchesQuery.isLoading}

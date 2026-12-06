@@ -152,7 +152,7 @@ export function StudentRoadmapPage() {
               className={activeTab === 'college' ? 'btn-primary' : 'btn-secondary'}
               onClick={() => setActiveTab('college')}
             >
-              In-College Schedule (9:15 AM – 5:15 PM)
+              Daily Learning Schedule
             </button>
             <button
               type="button"
@@ -184,7 +184,7 @@ export function StudentRoadmapPage() {
       </Card>
 
       {activeTab === 'college' && (
-        <Card title="1. In-College Learning Schedule (9:15 AM – 5:15 PM • Lunch Break 12:50 PM – 1:50 PM)">
+        <Card title="1. Daily Learning Schedule (Workbook-Driven Flexible Durations)">
           <StateView
             loading={collegeQuery.isLoading}
             error={collegeQuery.error}
@@ -211,13 +211,22 @@ export function StudentRoadmapPage() {
                       <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 4 }}>
                         <strong>Day {item.academicDayNumber}</strong> ({item.scheduledDate}) •{' '}
                         <code>
-                          {item.startTime} – {item.endTime}
+                          {item.startTime && item.endTime
+                            ? `${item.startTime} – ${item.endTime} (${item.durationMinutes}m)`
+                            : `${item.durationMinutes} min`}
                         </code>{' '}
                         • <StatusBadge value={item.itemType} />
                       </div>
                       <div style={{ fontWeight: 700 }}>{item.title}</div>
                       {item.description && (
-                        <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
+                        <div
+                          style={{
+                            fontSize: 13,
+                            color: 'var(--text-muted)',
+                            marginTop: 4,
+                            whiteSpace: 'pre-line',
+                          }}
+                        >
                           {item.description}
                         </div>
                       )}
@@ -291,11 +300,20 @@ export function StudentRoadmapPage() {
                           <div style={{ flex: 1 }}>
                             <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 4 }}>
                               <StatusBadge value={task.taskType} /> • {task.durationMinutes} min •{' '}
-                              <span className="badge badge-info">{task.sourceTag}</span>
+                              <span className="badge badge-info">
+                                {task.sourceTag === 'WORKBOOK_RESOURCE' ? 'Workbook Resource' : 'Topic Practice'}
+                              </span>
                             </div>
                             <div style={{ fontWeight: 700 }}>{task.title}</div>
                             {task.description && (
-                              <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
+                              <div
+                                style={{
+                                  fontSize: 13,
+                                  color: 'var(--text-muted)',
+                                  marginTop: 4,
+                                  whiteSpace: 'pre-line',
+                                }}
+                              >
                                 {task.description}
                               </div>
                             )}

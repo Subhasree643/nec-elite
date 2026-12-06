@@ -1,10 +1,28 @@
-import { Redirect, Tabs } from 'expo-router';
+import { useEffect } from 'react';
+import { Redirect, Tabs, usePathname } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { ROLES } from '@nec-elite/constants';
 import { useMobileAuth } from '../../src/context/AuthContext';
+import { mobileApiClient } from '../../src/services/api';
 
 export default function StudentTabsLayout() {
   const { user } = useMobileAuth();
+  const pathname = usePathname();
+
+  useEffect(() => {
+    if (!user || user.role !== ROLES.STUDENT) return;
+    void mobileApiClient
+      .recordStudentHeartbeat({ pagePath: pathname || '/mobile', eventType: 'PAGE_VIEW' })
+      .catch(() => undefined);
+
+    const id = setInterval(() => {
+      void mobileApiClient
+        .recordStudentHeartbeat({ pagePath: pathname || '/mobile', eventType: 'HEARTBEAT' })
+        .catch(() => undefined);
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [user, pathname]);
+
   if (!user) return <Redirect href="/(auth)/login" />;
   if (user.role !== ROLES.STUDENT) return <Redirect href="/" />;
 

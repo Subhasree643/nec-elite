@@ -12,7 +12,8 @@ import { AdminDashboardPage } from './features/admin/AdminDashboardPage';
 import { BatchesDepartmentsPage } from './features/admin/BatchesDepartmentsPage';
 import { CoordinatorsPage } from './features/admin/CoordinatorsPage';
 import { ContestsManagementPage } from './features/admin/ContestsManagementPage';
-import { AuditLogsPage } from './features/admin/AuditLogsPage';
+import { StudentLoginActivityPage } from './features/admin/StudentLoginActivityPage';
+import { InvigilatorDashboardPage } from './features/shared/InvigilatorDashboardPage';
 import {
   CoordinatorContestsPage,
   CoordinatorDashboardPage,
@@ -81,7 +82,9 @@ export function App() {
               <Route path="timetable" element={<TimetableCalendarPage rolePrefix="admin" />} />
               <Route path="questions" element={<Navigate to="/admin/timetable" replace />} />
               <Route path="contests" element={<ContestsManagementPage />} />
-              <Route path="audit-logs" element={<AuditLogsPage />} />
+              <Route path="invigilation" element={<InvigilatorDashboardPage rolePrefix="admin" />} />
+              <Route path="login-activity" element={<StudentLoginActivityPage />} />
+              <Route path="audit-logs" element={<Navigate to="/admin/login-activity" replace />} />
             </Route>
 
             <Route
@@ -100,6 +103,10 @@ export function App() {
               <Route path="import" element={<ExcelImportPage rolePrefix="coordinator" />} />
               <Route path="timetable" element={<TimetableCalendarPage rolePrefix="coordinator" />} />
               <Route path="contests" element={<CoordinatorContestsPage />} />
+              <Route
+                path="invigilation"
+                element={<InvigilatorDashboardPage rolePrefix="coordinator" />}
+              />
               <Route path="notifications" element={<CoordinatorNotificationsPage />} />
             </Route>
 

@@ -1,17 +1,18 @@
-import React, { useState } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
+  Activity,
   Award,
   Bell,
   BookOpen,
   Calendar,
+  Camera,
   Code2,
   FileSpreadsheet,
   History,
   KeyRound,
   LayoutDashboard,
   LogOut,
-  ShieldCheck,
   Sparkles,
   Trophy,
   User,
@@ -36,7 +37,8 @@ const NAV_BY_ROLE: Record<string, NavItem[]> = {
     { to: '/admin/import', label: 'Excel Import', icon: <FileSpreadsheet size={17} /> },
     { to: '/admin/timetable', label: 'Schedule Management', icon: <Calendar size={17} /> },
     { to: '/admin/contests', label: 'Weekly Contests', icon: <Trophy size={17} /> },
-    { to: '/admin/audit-logs', label: 'Audit Logs', icon: <ShieldCheck size={17} /> },
+    { to: '/admin/invigilation', label: 'Invigilator Monitor', icon: <Camera size={17} /> },
+    { to: '/admin/login-activity', label: 'Student Login Activity', icon: <Activity size={17} /> },
   ],
   [ROLES.COORDINATOR]: [
     { to: '/coordinator/dashboard', label: 'Dashboard', icon: <LayoutDashboard size={17} /> },
@@ -44,6 +46,7 @@ const NAV_BY_ROLE: Record<string, NavItem[]> = {
     { to: '/coordinator/import', label: 'Excel Import', icon: <FileSpreadsheet size={17} /> },
     { to: '/coordinator/timetable', label: 'Schedule Management', icon: <Calendar size={17} /> },
     { to: '/coordinator/contests', label: 'Weekly Contests', icon: <Trophy size={17} /> },
+    { to: '/coordinator/invigilation', label: 'Invigilator Monitor', icon: <Camera size={17} /> },
     { to: '/coordinator/notifications', label: 'Batch Notifications', icon: <Bell size={17} /> },
   ],
   [ROLES.STUDENT]: [
@@ -60,6 +63,7 @@ const NAV_BY_ROLE: Record<string, NavItem[]> = {
 
 export function DashboardShell() {
   const { user, logout, markPasswordChanged } = useAuth();
+  const location = useLocation();
   const navItems = user ? NAV_BY_ROLE[user.role] ?? [] : [];
   const [dismissPrompt, setDismissPrompt] = useState(false);
   const [showPwdModal, setShowPwdModal] = useState(false);
@@ -67,6 +71,49 @@ export function DashboardShell() {
   const [pwdError, setPwdError] = useState<string | null>(null);
   const [pwdBusy, setPwdBusy] = useState(false);
   const [pwdSuccess, setPwdSuccess] = useState<string | null>(null);
+
+  // Student activity & active usage telemetry (respecting idle/disconnect & 48h server purge)
+  useEffect(() => {
+    if (!user || user.role !== ROLES.STUDENT) return;
+
+    const sendPing = (eventType: 'PAGE_VIEW' | 'HEARTBEAT' | 'SESSION_CLOSE', isClosing = false) => {
+      if (!isClosing && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      void apiClient
+        .recordStudentHeartbeat({
+          pagePath: location.pathname,
+          eventType,
+          details: `${eventType}: ${location.pathname}`,
+          isClosing,
+        })
+        .catch(() => undefined);
+    };
+
+    sendPing('PAGE_VIEW');
+
+    const interval = window.setInterval(() => {
+      sendPing('HEARTBEAT');
+    }, 30_000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        sendPing('HEARTBEAT');
+      }
+    };
+    const handlePageHide = () => {
+      sendPing('SESSION_CLOSE', true);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [user, location.pathname]);
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -198,7 +245,7 @@ export function DashboardShell() {
                   type="password"
                   value={pwdForm.current}
                   onChange={(e) => setPwdForm({ ...pwdForm, current: e.target.value })}
-                  placeholder={user?.mustChangePassword ? 'Default: nec@123' : 'Current password'}
+                  placeholder="Current password"
                   required
                 />
               </div>

@@ -19,14 +19,17 @@ import {
   globalFutureTasksToggleSchema,
   holidayConfigSchema,
   moveScheduleItemSchema,
+  notificationSettingsSchema,
   rescheduleAssessmentSchema,
   resetStudentPasswordSchema,
   reviewQuestionSchema,
   sendAdminFeedbackSchema,
   sendNotificationSchema,
   swapScheduleDaysSchema,
+  updateAccountStatusSchema,
   updateBatchSchema,
   updateCoordinatorSchema,
+  updateDepartmentSchema,
   updateStudentSchema,
   updateTimetableEntrySchema,
 } from '@nec-elite/validation';
@@ -38,14 +41,23 @@ import {
   createBatch,
   createCoordinator,
   createDepartment,
+  getNotificationSettings,
   listBatches,
   listCoordinators,
   listDepartments,
   setGlobalFutureTasksVisibility,
   updateBatch,
   updateCoordinator,
+  updateCoordinatorStatus,
+  updateDepartment,
+  updateNotificationSettings,
 } from '../academic/academic.service';
+import { previewBatchEditImpact } from '../academic/batch-calendar.service';
 import { listAuditLogs } from '../audit/audit.service';
+import {
+  exportAdminLoginActivityExcelBuffer,
+  listAdminStudentLoginActivity,
+} from '../activity/login-activity.service';
 import {
   generateWeeklyContest,
   listContests,
@@ -57,7 +69,12 @@ import {
   listAdminFeedbackHistory,
   sendAdminFeedback,
 } from '../feedback/feedback.service';
+import { runDailyMidnightNotificationsForDate } from '../notifications/notification-dispatcher.service';
 import { sendBatchNotification } from '../notifications/notifications.service';
+import {
+  getInvigilationSessionEvents,
+  listInvigilationSessions,
+} from '../proctoring/proctoring.service';
 import {
   generateAiQuestions,
   listAdminQuestions,
@@ -70,6 +87,7 @@ import {
   resetStudentPassword,
   softDeleteStudent,
   updateStudent,
+  updateStudentAccountStatus,
 } from '../students/students.service';
 import {
   addCollegeScheduleItem,
@@ -144,6 +162,15 @@ adminRouter.post(
   }),
 );
 
+adminRouter.patch(
+  '/departments/:id',
+  validateBody(updateDepartmentSchema),
+  asyncHandler(async (req, res) => {
+    const data = await updateDepartment(req.user!, Number(req.params.id), req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
 // Batches
 adminRouter.get(
   '/batches',
@@ -162,11 +189,37 @@ adminRouter.post(
   }),
 );
 
+adminRouter.post(
+  '/batches/:id/edit-impact-preview',
+  asyncHandler(async (req, res) => {
+    const data = await previewBatchEditImpact(Number(req.params.id), req.body ?? {});
+    res.json({ success: true, data });
+  }),
+);
+
 adminRouter.patch(
   '/batches/:id',
   validateBody(updateBatchSchema),
   asyncHandler(async (req, res) => {
     const data = await updateBatch(req.user!, Number(req.params.id), req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.get(
+  '/settings/notifications',
+  asyncHandler(async (req, res) => {
+    const batchId = req.query.batchId ? Number(req.query.batchId) : undefined;
+    const data = await getNotificationSettings(batchId);
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.patch(
+  '/settings/notifications',
+  validateBody(notificationSettingsSchema),
+  asyncHandler(async (req, res) => {
+    const data = await updateNotificationSettings(req.user!, req.body, req.ip ?? null);
     res.json({ success: true, data });
   }),
 );
@@ -229,6 +282,22 @@ adminRouter.patch(
   }),
 );
 
+adminRouter.patch(
+  '/coordinators/:id/status',
+  validateBody(updateAccountStatusSchema),
+  asyncHandler(async (req, res) => {
+    const { status, reason } = req.body as { status: 'ACTIVE' | 'INACTIVE'; reason?: string };
+    const data = await updateCoordinatorStatus(
+      req.user!,
+      Number(req.params.id),
+      status,
+      reason,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
 // Students
 adminRouter.get(
   '/students',
@@ -252,6 +321,22 @@ adminRouter.patch(
   validateBody(updateStudentSchema),
   asyncHandler(async (req, res) => {
     const data = await updateStudent(req.user!, Number(req.params.id), req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.patch(
+  '/students/:id/status',
+  validateBody(updateAccountStatusSchema),
+  asyncHandler(async (req, res) => {
+    const { status, reason } = req.body as { status: 'ACTIVE' | 'INACTIVE'; reason?: string };
+    const data = await updateStudentAccountStatus(
+      req.user!,
+      Number(req.params.id),
+      status,
+      reason,
+      req.ip ?? null,
+    );
     res.json({ success: true, data });
   }),
 );
@@ -620,5 +705,73 @@ adminRouter.get(
   asyncHandler(async (req, res) => {
     const result = await listAdminFeedbackHistory(req.query);
     res.json({ success: true, ...result });
+  }),
+);
+
+// Student Login Activity Monitoring (48h retention + Excel Export)
+adminRouter.get(
+  '/login-activity',
+  asyncHandler(async (req, res) => {
+    const data = await listAdminStudentLoginActivity({
+      batchId: req.query.batchId ? Number(req.query.batchId) : undefined,
+      departmentId: req.query.departmentId ? Number(req.query.departmentId) : undefined,
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      date: typeof req.query.date === 'string' ? req.query.date : undefined,
+    });
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.get(
+  '/login-activity/export',
+  asyncHandler(async (req, res) => {
+    const buffer = await exportAdminLoginActivityExcelBuffer({
+      batchId: req.query.batchId ? Number(req.query.batchId) : undefined,
+      departmentId: req.query.departmentId ? Number(req.query.departmentId) : undefined,
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      date: typeof req.query.date === 'string' ? req.query.date : undefined,
+    });
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="student-login-activity-48h-${new Date().toISOString().slice(0, 10)}.xlsx"`,
+    );
+    res.send(buffer);
+  }),
+);
+
+// Authorized Live Webcam & Anti-Cheat Invigilation Dashboard
+adminRouter.get(
+  '/invigilation/sessions',
+  asyncHandler(async (req, res) => {
+    const data = await listInvigilationSessions(req.user!, {
+      batchId: req.query.batchId ? Number(req.query.batchId) : undefined,
+      activeOnly: req.query.activeOnly === 'true',
+    });
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.get(
+  '/invigilation/sessions/:id/events',
+  asyncHandler(async (req, res) => {
+    const data = await getInvigilationSessionEvents(req.user!, Number(req.params.id));
+    res.json({ success: true, data });
+  }),
+);
+
+// Daily Midnight Learning Notifications Trigger (for cron / manual admin verification)
+adminRouter.post(
+  '/notifications/run-daily-job',
+  asyncHandler(async (req, res) => {
+    const targetDate =
+      typeof (req.body as { targetDate?: string })?.targetDate === 'string'
+        ? (req.body as { targetDate: string }).targetDate
+        : undefined;
+    const data = await runDailyMidnightNotificationsForDate(targetDate);
+    res.json({ success: true, data });
   }),
 );

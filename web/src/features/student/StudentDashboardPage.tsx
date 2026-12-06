@@ -133,14 +133,14 @@ export function StudentDashboardPage() {
         </div>
       </Card>
 
-      <Card title="Today's In-College Schedule (9:15 AM – 5:15 PM • Lunch 12:50–1:50 PM)">
+      <Card title="Today's Flexible Learning Schedule">
         {todayCollege.length > 0 ? (
           <div className="form-grid" style={{ gap: 8 }}>
             {todayCollege.map((item) => (
               <div key={item.id} style={{ fontSize: 13, display: 'flex', justifyContent: 'space-between', gap: 10 }}>
                 <div>
                   <code>
-                    {item.startTime}–{item.endTime}
+                    {item.startTime && item.endTime ? `${item.startTime}–${item.endTime}` : `${item.durationMinutes} min`}
                   </code>{' '}
                   <strong>{item.title}</strong>
                 </div>
@@ -150,13 +150,13 @@ export function StudentDashboardPage() {
           </div>
         ) : (
           <p style={{ margin: 0, color: 'var(--text-muted)' }}>
-            No In-College schedule published for Day {currentDay} yet.
+            No learning schedule published for Day {currentDay} yet.
           </p>
         )}
       </Card>
 
       <Card
-        title="Today's Home Study Plan (5–6 Hours) &amp; Daily Aptitude"
+        title="Today's Aptitude Practice &amp; Home Study Plan"
         actions={
           <Link className="btn-secondary btn-sm" to="/student/assessments" style={{ textDecoration: 'none' }}>
             Open Assessments ({assessments.length})
@@ -164,8 +164,31 @@ export function StudentDashboardPage() {
         }
       >
         {todayAptitude && (
-          <div style={{ marginBottom: 10, padding: 8, background: 'var(--primary-soft)', borderRadius: 8, fontSize: 13 }}>
-            <strong>Daily Aptitude:</strong> {todayAptitude.title} — {todayAptitude.description}
+          <div style={{ marginBottom: 12, padding: 10, background: 'var(--primary-soft)', borderRadius: 8, fontSize: 13 }}>
+            <div style={{ fontWeight: 700, marginBottom: 4 }}>{todayAptitude.title}</div>
+            {todayAptitude.description && (
+              <div style={{ whiteSpace: 'pre-line', color: '#1e293b', marginBottom: 6 }}>
+                {todayAptitude.description}
+              </div>
+            )}
+            {todayAptitude.resources && todayAptitude.resources.length > 0 && (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {todayAptitude.resources.map((r, rIdx) =>
+                  r.linkAvailable && r.url ? (
+                    <a
+                      key={rIdx}
+                      href={r.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="badge badge-info"
+                      style={{ textDecoration: 'underline' }}
+                    >
+                      {r.title}
+                    </a>
+                  ) : null,
+                )}
+              </div>
+            )}
           </div>
         )}
         {todayHome ? (

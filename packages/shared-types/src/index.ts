@@ -104,6 +104,9 @@ export interface BatchDto {
   academicYear: string;
   startDate: string;
   endDate: string | null;
+  timezone?: string;
+  dailyNotificationTime?: string;
+  includeSaturdays?: boolean;
   status: BatchStatus;
   currentAcademicDay: number;
   allowFutureTasks: boolean;
@@ -112,6 +115,23 @@ export interface BatchDto {
   coordinatorCount: number;
   version: number;
   createdAt: string;
+}
+
+export interface BatchEditImpactDto {
+  calendarDaysCount: number;
+  affectedCollegeItemsCount: number;
+  affectedHomePlansCount: number;
+  affectedUpcomingAssessmentsCount: number;
+  preservedCompletedAssessmentsCount: number;
+  affectedUpcomingContestsCount: number;
+  preservedStartedOrCompletedContestsCount: number;
+  warnings: string[];
+}
+
+export interface DailyNotificationSettingsDto {
+  dailyNotificationTime: string;
+  defaultTimezone: string;
+  batchId?: number | null;
 }
 
 export interface CoordinatorDto {
@@ -229,7 +249,7 @@ export interface IssuedStudentCredentialDto {
   rollNumber: string;
   fullName: string;
   email: string;
-  initialPassword: string;
+  passwordPolicyNotice?: string;
 }
 
 export interface StudentCreatedResponseDto extends StudentDto {
@@ -440,8 +460,8 @@ export interface CollegeScheduleItemDto {
   courseId: number | null;
   academicDayNumber: number;
   scheduledDate: string;
-  startTime: string;
-  endTime: string;
+  startTime: string | null;
+  endTime: string | null;
   durationMinutes: number;
   slotOrder: number;
   itemType: string;
@@ -701,9 +721,75 @@ export interface NotificationDto {
   title: string;
   message: string;
   category: string;
+  referenceType?: string | null;
+  referenceId?: number | null;
+  targetPath?: string | null;
   isRead: boolean;
   readAt: string | null;
   createdAt: string;
+}
+
+export interface StudentLoginActivityEventDto {
+  id: number;
+  eventType: string;
+  pagePath: string;
+  details: string | null;
+  occurredAt: string;
+}
+
+export interface StudentLoginActivitySessionDto {
+  sessionId: number;
+  studentId: number;
+  rollNumber: string;
+  studentName: string;
+  email: string;
+  departmentCode: string;
+  batchName: string | null;
+  loginDate: string;
+  loginTime: string;
+  logoutTime: string | null;
+  sessionDurationSeconds: number;
+  dailyUsageSeconds: number;
+  sessionsCountForDay: number;
+  lastActivityTime: string;
+  isActive: boolean;
+  closeReason: string | null;
+  pagesAccessed: string[];
+  events: StudentLoginActivityEventDto[];
+}
+
+export interface ProctoringEventDto {
+  id: number;
+  proctoringSessionId: number;
+  eventType: string;
+  severity: 'INFO' | 'WARNING' | 'HIGH';
+  details: string | null;
+  occurredAt: string;
+}
+
+export interface ProctoringSessionDto {
+  id: number;
+  studentId: number;
+  rollNumber: string;
+  studentName: string;
+  departmentCode: string;
+  batchName: string | null;
+  assessmentId: number | null;
+  contestId: number | null;
+  examTitle: string;
+  examStatus: 'IN_PROGRESS' | 'SUBMITTED' | 'ENDED';
+  cameraStatus: 'NOT_STARTED' | 'ACTIVE' | 'DENIED' | 'DISCONNECTED' | 'FAILED';
+  consentAccepted: boolean;
+  latestSnapshotBase64: string | null;
+  tabSwitchCount: number;
+  copyPasteCount: number;
+  violationCount: number;
+  flaggedForReview: boolean;
+  startedAt: string;
+  lastHeartbeatAt: string;
+  endedAt: string | null;
+  submittedAt: string | null;
+  recentEvents?: ProctoringEventDto[];
 }
 
 export interface AuditLogDto {

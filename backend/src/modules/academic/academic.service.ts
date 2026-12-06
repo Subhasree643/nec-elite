@@ -10,7 +10,9 @@ import {
   parsePaginationParams,
 } from '../../utils/pagination';
 import { RequestUser } from '../../middleware/auth';
+import { getNowInTimezone } from '../../utils/timezone';
 import { recordAuditLog } from '../audit/audit.service';
+import { recalculateBatchCalendarInTx } from './batch-calendar.service';
 
 interface DepartmentRow extends RowDataPacket {
   id: number;
@@ -29,8 +31,12 @@ interface BatchRow extends RowDataPacket {
   academic_year: string;
   start_date: Date | string;
   end_date: Date | string | null;
+  timezone?: string;
+  daily_notification_time?: string;
+  include_saturdays?: number;
   status: 'PLANNED' | 'ACTIVE' | 'COMPLETED' | 'ARCHIVED';
   current_academic_day: number;
+  computed_academic_day?: number | null;
   allow_future_tasks: number;
   schedule_approval_status?: 'NONE' | 'PENDING_APPROVAL' | 'APPROVED' | 'PUBLISHED' | 'REJECTED';
   student_count: number;
@@ -136,6 +142,69 @@ export async function createDepartment(
   });
 }
 
+export async function updateDepartment(
+  actor: RequestUser,
+  deptId: number,
+  body: { code?: string; emailCode?: string | null; name?: string },
+  ipAddress: string | null,
+): Promise<DepartmentDto> {
+  return withTransaction(async (conn) => {
+    const existing = await queryRows<DepartmentRow>(
+      conn,
+      'SELECT id, code, email_code, name, created_at FROM departments WHERE id = ? AND deleted_at IS NULL FOR UPDATE',
+      [deptId],
+    );
+    if (!existing[0]) {
+      throw new NotFoundError('Department not found');
+    }
+
+    const updates: string[] = [];
+    const params: unknown[] = [];
+    if (body.code !== undefined) {
+      updates.push('code = ?');
+      params.push(body.code.trim().toUpperCase());
+    }
+    if (body.emailCode !== undefined) {
+      updates.push('email_code = ?');
+      params.push(body.emailCode ? body.emailCode.trim() : null);
+    }
+    if (body.name !== undefined) {
+      updates.push('name = ?');
+      params.push(body.name.trim());
+    }
+    if (updates.length > 0) {
+      await executeStatement(conn, `UPDATE departments SET ${updates.join(', ')} WHERE id = ?`, [
+        ...params,
+        deptId,
+      ]);
+    }
+
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'DEPARTMENT_UPDATED',
+      entityType: 'DEPARTMENT',
+      entityId: deptId,
+      details: body,
+      ipAddress,
+    });
+
+    const rows = await queryRows<DepartmentRow>(
+      conn,
+      'SELECT id, code, email_code, name, created_at FROM departments WHERE id = ?',
+      [deptId],
+    );
+    const row = rows[0]!;
+    return {
+      id: Number(row.id),
+      code: row.code,
+      emailCode: row.email_code ?? null,
+      name: row.name,
+      createdAt: new Date(row.created_at).toISOString(),
+    };
+  });
+}
+
 export async function listBatches(user: RequestUser, rawQuery: unknown) {
   const params = parsePaginationParams(
     rawQuery,
@@ -199,8 +268,12 @@ export async function listBatches(user: RequestUser, rawQuery: unknown) {
   const rows = await queryRows<BatchRow>(
     pool,
     `SELECT b.id, b.department_id, d.code AS department_code, d.name AS department_name,
-            b.name, b.academic_year, b.start_date, b.end_date, b.status,
-            b.current_academic_day, b.allow_future_tasks, b.schedule_approval_status, b.version, b.created_at,
+            b.name, b.academic_year, b.start_date, b.end_date,
+            b.timezone, b.daily_notification_time, b.include_saturdays,
+            b.status, b.current_academic_day, b.allow_future_tasks, b.schedule_approval_status, b.version, b.created_at,
+            (SELECT MAX(bac.academic_day_number) FROM batch_academic_calendar bac
+             WHERE bac.batch_id = b.id AND bac.academic_day_number IS NOT NULL
+               AND bac.calendar_date <= ?) AS computed_academic_day,
             (SELECT COUNT(*) FROM student_batch_assignments sba WHERE sba.batch_id = b.id AND sba.is_current = 1) AS student_count,
             (SELECT COUNT(*) FROM batch_coordinators bc WHERE bc.batch_id = b.id) AS coordinator_count
      FROM batches b
@@ -208,7 +281,7 @@ export async function listBatches(user: RequestUser, rawQuery: unknown) {
      WHERE ${where}
      ORDER BY ${params.sortColumn} ${params.sortOrder}, b.id DESC
      LIMIT ? OFFSET ?`,
-    [...values, params.limit, params.offset],
+    [getNowInTimezone('Asia/Kolkata').dateStr, ...values, params.limit, params.offset],
   );
 
   const deptsByBatchId = await loadBatchDepartmentsMap(
@@ -277,8 +350,16 @@ function mapBatchRow(
         ? r.end_date.toISOString().slice(0, 10)
         : String(r.end_date).slice(0, 10)
       : null,
+    timezone: r.timezone ?? 'Asia/Kolkata',
+    dailyNotificationTime: r.daily_notification_time
+      ? String(r.daily_notification_time).slice(0, 5)
+      : '00:00',
+    includeSaturdays: r.include_saturdays !== undefined ? Boolean(r.include_saturdays) : true,
     status: r.status,
-    currentAcademicDay: Number(r.current_academic_day ?? 1),
+    currentAcademicDay:
+      r.computed_academic_day !== null && r.computed_academic_day !== undefined
+        ? Number(r.computed_academic_day)
+        : Number(r.current_academic_day ?? 1),
     allowFutureTasks: Boolean(r.allow_future_tasks),
     scheduleApprovalStatus: r.schedule_approval_status ?? 'NONE',
     studentCount: Number(r.student_count ?? 0),
@@ -297,6 +378,9 @@ export async function createBatch(
     academicYear: string;
     startDate: string;
     endDate?: string | null;
+    timezone?: string;
+    dailyNotificationTime?: string;
+    includeSaturdays?: boolean;
     status: string;
   },
   ipAddress: string | null,
@@ -320,16 +404,23 @@ export async function createBatch(
     }
 
     const primaryDeptId = deptIds[0] ?? null;
+    const tz = body.timezone?.trim() || 'Asia/Kolkata';
+    const notifTime = body.dailyNotificationTime ? `${body.dailyNotificationTime}:00` : '00:00:00';
+    const incSat = body.includeSaturdays === false ? 0 : 1;
     const res = await executeStatement(
       conn,
-      `INSERT INTO batches (department_id, name, academic_year, start_date, end_date, status)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO batches
+        (department_id, name, academic_year, start_date, end_date, timezone, daily_notification_time, include_saturdays, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         primaryDeptId,
         body.name.trim(),
         body.academicYear.trim(),
         body.startDate,
         body.endDate ?? null,
+        tz,
+        notifTime,
+        incSat,
         body.status,
       ],
     );
@@ -376,6 +467,11 @@ export async function updateBatch(
     startDate?: string;
     status?: string;
     endDate?: string | null;
+    timezone?: string;
+    dailyNotificationTime?: string;
+    includeSaturdays?: boolean;
+    holidayDates?: string[];
+    workingDates?: string[];
     currentAcademicDay?: number;
     allowFutureTasks?: boolean;
     departmentIds?: number[];
@@ -384,14 +480,23 @@ export async function updateBatch(
   ipAddress: string | null,
 ): Promise<BatchDto> {
   return withTransaction(async (conn) => {
-    const existing = await queryRows<RowDataPacket & { version: number }>(
+    const existing = await queryRows<
+      RowDataPacket & {
+        version: number;
+        start_date: Date | string;
+        end_date: Date | string | null;
+        timezone: string;
+        include_saturdays: number;
+      }
+    >(
       conn,
-      'SELECT id, version FROM batches WHERE id = ? AND deleted_at IS NULL FOR UPDATE',
+      'SELECT id, version, start_date, end_date, timezone, include_saturdays FROM batches WHERE id = ? AND deleted_at IS NULL FOR UPDATE',
       [batchId],
     );
     if (existing.length === 0) {
       throw new NotFoundError('Batch not found');
     }
+    const prevBatch = existing[0]!;
 
     const updates: string[] = ['version = version + 1'];
     const params: unknown[] = [];
@@ -414,6 +519,18 @@ export async function updateBatch(
     if (body.endDate !== undefined) {
       updates.push('end_date = ?');
       params.push(body.endDate);
+    }
+    if (body.timezone !== undefined) {
+      updates.push('timezone = ?');
+      params.push(body.timezone.trim());
+    }
+    if (body.dailyNotificationTime !== undefined) {
+      updates.push('daily_notification_time = ?');
+      params.push(`${body.dailyNotificationTime}:00`);
+    }
+    if (body.includeSaturdays !== undefined) {
+      updates.push('include_saturdays = ?');
+      params.push(body.includeSaturdays ? 1 : 0);
     }
     if (body.currentAcademicDay !== undefined) {
       updates.push('current_academic_day = ?');
@@ -461,6 +578,44 @@ export async function updateBatch(
       }
     }
 
+    const calendarImpacted =
+      body.startDate !== undefined ||
+      body.endDate !== undefined ||
+      body.includeSaturdays !== undefined ||
+      body.timezone !== undefined ||
+      (body.holidayDates && body.holidayDates.length > 0) ||
+      (body.workingDates && body.workingDates.length > 0);
+
+    if (calendarImpacted) {
+      const nextStartDate =
+        body.startDate ??
+        (prevBatch.start_date instanceof Date
+          ? prevBatch.start_date.toISOString().slice(0, 10)
+          : String(prevBatch.start_date).slice(0, 10));
+      const nextEndDate =
+        body.endDate !== undefined
+          ? body.endDate
+          : prevBatch.end_date
+            ? prevBatch.end_date instanceof Date
+              ? prevBatch.end_date.toISOString().slice(0, 10)
+              : String(prevBatch.end_date).slice(0, 10)
+            : null;
+      const nextTz = body.timezone?.trim() || prevBatch.timezone || 'Asia/Kolkata';
+      const nextIncSat =
+        body.includeSaturdays !== undefined
+          ? body.includeSaturdays
+          : Boolean(prevBatch.include_saturdays ?? 1);
+
+      await recalculateBatchCalendarInTx(conn, batchId, {
+        startDate: nextStartDate,
+        endDate: nextEndDate,
+        timezone: nextTz,
+        includeSaturdays: nextIncSat,
+        holidayDates: body.holidayDates,
+        workingDates: body.workingDates,
+      });
+    }
+
     await recordAuditLog(conn, {
       actorId: actor.id,
       actorRole: actor.role,
@@ -483,6 +638,94 @@ export async function updateBatch(
     );
     const deptsMap = await loadBatchDepartmentsMap(conn, [batchId]);
     return mapBatchRow(rows[0]!, deptsMap.get(batchId));
+  });
+}
+
+export async function getNotificationSettings(batchId?: number): Promise<{
+  dailyNotificationTime: string;
+  defaultTimezone: string;
+  batchId: number | null;
+}> {
+  const pool = getPool();
+  if (batchId) {
+    const bRows = await queryRows<
+      RowDataPacket & { timezone: string; daily_notification_time: string }
+    >(
+      pool,
+      'SELECT timezone, daily_notification_time FROM batches WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+      [batchId],
+    );
+    if (bRows[0]) {
+      return {
+        dailyNotificationTime: String(bRows[0].daily_notification_time).slice(0, 5),
+        defaultTimezone: String(bRows[0].timezone || 'Asia/Kolkata'),
+        batchId,
+      };
+    }
+  }
+
+  const rows = await queryRows<RowDataPacket & { setting_key: string; setting_value: string }>(
+    pool,
+    "SELECT setting_key, setting_value FROM platform_settings WHERE setting_key IN ('daily_notification_time', 'default_timezone')",
+  );
+  const map = new Map(rows.map((r) => [r.setting_key, r.setting_value]));
+  return {
+    dailyNotificationTime: (map.get('daily_notification_time') ?? '00:00').slice(0, 5),
+    defaultTimezone: map.get('default_timezone') ?? 'Asia/Kolkata',
+    batchId: null,
+  };
+}
+
+export async function updateNotificationSettings(
+  actor: RequestUser,
+  body: { dailyNotificationTime: string; timezone?: string; batchId?: number },
+  ipAddress: string | null,
+): Promise<{ dailyNotificationTime: string; defaultTimezone: string; batchId: number | null }> {
+  return withTransaction(async (conn) => {
+    const tz = body.timezone?.trim() || 'Asia/Kolkata';
+    if (body.batchId) {
+      const res = await executeStatement(
+        conn,
+        `UPDATE batches
+         SET daily_notification_time = ?, timezone = ?, version = version + 1
+         WHERE id = ? AND deleted_at IS NULL`,
+        [`${body.dailyNotificationTime}:00`, tz, body.batchId],
+      );
+      if (res.affectedRows === 0) {
+        throw new NotFoundError('Target batch not found');
+      }
+    } else {
+      await executeStatement(
+        conn,
+        `INSERT INTO platform_settings (setting_key, setting_value, updated_by_id)
+         VALUES ('daily_notification_time', ?, ?), ('default_timezone', ?, ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by_id = VALUES(updated_by_id)`,
+        [body.dailyNotificationTime, actor.id, tz, actor.id],
+      );
+      await executeStatement(
+        conn,
+        `UPDATE batches
+         SET daily_notification_time = ?, timezone = ?
+         WHERE deleted_at IS NULL`,
+        [`${body.dailyNotificationTime}:00`, tz],
+      );
+    }
+
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'NOTIFICATION_SCHEDULE_TIME_UPDATED',
+      entityType: body.batchId ? 'BATCH' : 'PLATFORM_SETTINGS',
+      entityId: String(body.batchId ?? 'GLOBAL'),
+      details: body,
+      ipAddress,
+    });
+
+    return {
+      dailyNotificationTime: body.dailyNotificationTime,
+      defaultTimezone: tz,
+      batchId: body.batchId ?? null,
+    };
   });
 }
 
@@ -703,6 +946,13 @@ export async function updateCoordinator(
         coordinatorId,
       ]);
     }
+    if (body.status && body.status !== 'ACTIVE') {
+      await executeStatement(
+        conn,
+        'UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL',
+        [coordinatorId],
+      );
+    }
     if (body.batchIds !== undefined) {
       await executeStatement(conn, 'DELETE FROM batch_coordinators WHERE coordinator_id = ?', [
         coordinatorId,
@@ -725,5 +975,45 @@ export async function updateCoordinator(
       details: body,
       ipAddress,
     });
+  });
+}
+
+export async function updateCoordinatorStatus(
+  actor: RequestUser,
+  coordinatorId: number,
+  status: 'ACTIVE' | 'INACTIVE',
+  reason: string | undefined,
+  ipAddress: string | null,
+): Promise<{ id: number; status: 'ACTIVE' | 'INACTIVE' }> {
+  return withTransaction(async (conn) => {
+    const rows = await queryRows<RowDataPacket & { status: string }>(
+      conn,
+      "SELECT id, status FROM users WHERE id = ? AND role = 'COORDINATOR' AND deleted_at IS NULL FOR UPDATE",
+      [coordinatorId],
+    );
+    if (!rows[0]) {
+      throw new NotFoundError('Coordinator not found');
+    }
+
+    await executeStatement(conn, 'UPDATE users SET status = ? WHERE id = ?', [status, coordinatorId]);
+    if (status !== 'ACTIVE') {
+      await executeStatement(
+        conn,
+        'UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL',
+        [coordinatorId],
+      );
+    }
+
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: status === 'ACTIVE' ? 'COORDINATOR_REACTIVATED' : 'COORDINATOR_DEACTIVATED',
+      entityType: 'USER',
+      entityId: coordinatorId,
+      details: { previousStatus: rows[0].status, newStatus: status, reason: reason ?? null },
+      ipAddress,
+    });
+
+    return { id: coordinatorId, status };
   });
 }

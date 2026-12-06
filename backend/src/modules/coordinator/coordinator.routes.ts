@@ -31,6 +31,10 @@ import { listBatches } from '../academic/academic.service';
 import { listContests, publishContest, reviewContest } from '../contests/contests.service';
 import { sendBatchNotification } from '../notifications/notifications.service';
 import {
+  getInvigilationSessionEvents,
+  listInvigilationSessions,
+} from '../proctoring/proctoring.service';
+import {
   approvePendingStudents,
   createStudentWithBatch,
   listStudents,
@@ -400,6 +404,26 @@ coordinatorRouter.post(
       throw new ValidationError('Valid version number is required');
     }
     const data = await publishContest(req.user!, Number(req.params.id), version, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+// Authorized Invigilation Monitoring (Coordinator scoped to assigned batches)
+coordinatorRouter.get(
+  '/invigilation/sessions',
+  asyncHandler(async (req, res) => {
+    const data = await listInvigilationSessions(req.user!, {
+      batchId: req.query.batchId ? Number(req.query.batchId) : undefined,
+      activeOnly: req.query.activeOnly === 'true',
+    });
+    res.json({ success: true, data });
+  }),
+);
+
+coordinatorRouter.get(
+  '/invigilation/sessions/:id/events',
+  asyncHandler(async (req, res) => {
+    const data = await getInvigilationSessionEvents(req.user!, Number(req.params.id));
     res.json({ success: true, data });
   }),
 );

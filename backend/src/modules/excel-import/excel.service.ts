@@ -269,10 +269,8 @@ export async function previewExcelImport(
   sheetRows.forEach((raw, index) => {
     const rowNumber = index + 2;
     const email = normalizeCellValue(raw[body.columnMapping.email]).toLowerCase();
-    const mappedRoll = body.columnMapping.rollNumber
-      ? normalizeCellValue(raw[body.columnMapping.rollNumber])
-      : '';
-    const rollNumber = mappedRoll || (email ? deriveRollNumberFromEmail(email) : '');
+    // Derive Student ID strictly from the email prefix before '@' (preserving leading zeros)
+    const rollNumber = email ? deriveRollNumberFromEmail(email) : '';
     const rawName = body.columnMapping.fullName
       ? normalizeCellValue(raw[body.columnMapping.fullName])
       : '';
@@ -559,7 +557,7 @@ export async function commitExcelImport(
         rollNumber: row.roll_number,
         fullName: displayUsername,
         email: row.email,
-        initialPassword: defaultPassword,
+        passwordPolicyNotice: 'Temporary initial password assigned securely; change on first login.',
       });
       importedCount++;
     }

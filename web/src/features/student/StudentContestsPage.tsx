@@ -9,6 +9,7 @@ import {
 } from '@nec-elite/constants';
 import type { SubmissionDto } from '@nec-elite/shared-types';
 import { Card, PaginationControls, StateView, StatusBadge } from '../../components/ui/CommonUi';
+import { ProctoringMonitor } from '../../components/ProctoringMonitor';
 import { apiClient } from '../../services/api';
 
 const MONACO_LANG_MAP: Record<ProgrammingLanguage, string> = {
@@ -133,6 +134,11 @@ export function ContestIdePage() {
     <StateView loading={contestQuery.isLoading} error={contestQuery.error}>
       {contestQuery.data && (
         <div className="form-grid">
+          <ProctoringMonitor
+            contestId={id}
+            examTitle={contestQuery.data.data.title}
+            isSubmitted={contestQuery.data.data.status === 'COMPLETED'}
+          >
           <Card title={contestQuery.data.data.title}>
             <div className="filter-group" style={{ marginBottom: 14 }}>
               <button
@@ -313,6 +319,7 @@ export function ContestIdePage() {
               </div>
             )}
           </Card>
+          </ProctoringMonitor>
 
           <Card title="Contest Leaderboard (Published Next Day — Monday)">
             {leaderboardQuery.data?.meta && !leaderboardQuery.data.meta.isPublished ? (

@@ -14,19 +14,19 @@ import type {
 import { Card, StatusBadge } from '../../components/ui/CommonUi';
 import { apiClient } from '../../services/api';
 
-function downloadCredentialsCsv(creds: IssuedStudentCredentialDto[]) {
-  const header = 'Roll Number,Full Name,Login Email,Initial Password\n';
+function downloadRosterSummaryCsv(creds: IssuedStudentCredentialDto[]) {
+  const header = 'Student ID,Full Name,Login Email,Credential Status\n';
   const rows = creds
     .map(
       (c) =>
-        `"${c.rollNumber.replace(/"/g, '""')}","${c.fullName.replace(/"/g, '""')}","${c.email}","${c.initialPassword}"`,
+        `"${c.rollNumber.replace(/"/g, '""')}","${c.fullName.replace(/"/g, '""')}","${c.email}","${(c.passwordPolicyNotice ?? 'Default credential set securely').replace(/"/g, '""')}"`,
     )
     .join('\n');
   const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `nec-elite-student-credentials-${Date.now()}.csv`;
+  a.download = `nec-elite-student-roster-${Date.now()}.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -50,15 +50,17 @@ export function ExcelImportPage({ rolePrefix }: { rolePrefix: 'admin' | 'coordin
             className={mode === 'students' ? 'btn-primary' : 'btn-secondary'}
             onClick={() => setMode('students')}
           >
-            Student Roster &amp; Credentials Import
+            Student Roster Import
           </button>
-          <button
-            type="button"
-            className={mode === 'studyPlan' ? 'btn-primary' : 'btn-secondary'}
-            onClick={() => setMode('studyPlan')}
-          >
-            Custom Study Schedule Sheet
-          </button>
+          {rolePrefix !== 'admin' && (
+            <button
+              type="button"
+              className={mode === 'studyPlan' ? 'btn-primary' : 'btn-secondary'}
+              onClick={() => setMode('studyPlan')}
+            >
+              Custom Study Schedule Sheet
+            </button>
+          )}
         </div>
       </Card>
 
@@ -612,9 +614,9 @@ function StudentRosterImportSection({ rolePrefix }: { rolePrefix: 'admin' | 'coo
               <button
                 type="button"
                 className="btn-primary"
-                onClick={() => downloadCredentialsCsv(committed.issuedCredentials!)}
+                onClick={() => downloadRosterSummaryCsv(committed.issuedCredentials!)}
               >
-                Download Credentials CSV
+                Download Roster Summary CSV
               </button>
             ) : undefined
           }
@@ -628,10 +630,10 @@ function StudentRosterImportSection({ rolePrefix }: { rolePrefix: 'admin' | 'coo
               <table>
                 <thead>
                   <tr>
-                    <th>Roll Number</th>
+                    <th>Student ID</th>
                     <th>Student</th>
                     <th>Login Email</th>
-                    <th>Initial Password</th>
+                    <th>Credential Policy</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -642,8 +644,8 @@ function StudentRosterImportSection({ rolePrefix }: { rolePrefix: 'admin' | 'coo
                       </td>
                       <td>{c.fullName}</td>
                       <td>{c.email}</td>
-                      <td>
-                        <code>{c.initialPassword}</code>
+                      <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        {c.passwordPolicyNotice ?? 'Encrypted default credential set (must change on first login)'}
                       </td>
                     </tr>
                   ))}

@@ -221,15 +221,29 @@ export async function analyzeMasterTimetableUpload(
     }
     assertBatchScope(actor, batchId);
   }
-  const parsed = parseMasterTimetableWorkbook(buffer);
+  const pool = getPool();
+  let batchDeptCodes: string[] | undefined;
+  if (batchId) {
+    const deptRows = await queryRows<RowDataPacket & { code: string }>(
+      pool,
+      `SELECT d.code
+       FROM departments d
+       LEFT JOIN batches b ON b.id = ?
+       WHERE d.deleted_at IS NULL
+         AND (d.id = b.department_id OR EXISTS (SELECT 1 FROM batch_departments bd WHERE bd.batch_id = ? AND bd.department_id = d.id))`,
+      [batchId, batchId],
+    );
+    if (deptRows.length > 0) {
+      batchDeptCodes = deptRows.map((r) => String(r.code));
+    }
+  }
+  const parsed = parseMasterTimetableWorkbook(buffer, batchDeptCodes);
   const analysis = await computeAllocationAnalysis(parsed, batchId);
 
   const status =
     analysis.validationErrors.length === 0
       ? EXCEL_IMPORT_STATUS.VALIDATED
       : EXCEL_IMPORT_STATUS.FAILED;
-
-  const pool = getPool();
   const res = await executeStatement(
     pool,
     `INSERT INTO master_timetable_imports

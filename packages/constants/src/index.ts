@@ -66,13 +66,6 @@ export const WEEKLY_AUTO_CONTEST_COMPOSITION = {
   TOTAL_MCQ_QUESTIONS: 15,
 } as const;
 
-export const COLLEGE_TIMING = {
-  START_TIME: '09:15',
-  END_TIME: '17:15',
-  LUNCH_START: '12:50',
-  LUNCH_END: '13:50',
-} as const;
-
 export const HOME_STUDY_TARGET = {
   MIN_MINUTES: 300,
   MAX_MINUTES: 360,

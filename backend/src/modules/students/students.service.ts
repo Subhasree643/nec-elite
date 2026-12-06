@@ -18,6 +18,7 @@ import { recordAuditLog } from '../audit/audit.service';
 import { sendStudentActivationEmail } from '../auth/mailer.service';
 import {
   allocateExistingCurriculumToStudentInTx,
+  deriveRollNumberFromEmail,
   formatStudentDisplayName,
 } from './student-identity';
 
@@ -181,11 +182,12 @@ export async function createStudentWithBatch(
 
     const defaultPassword = body.password ?? DEFAULT_STUDENT_PASSWORD;
     const mustChangePassword = body.password ? 0 : 1;
+    const resolvedRollNumber = deriveRollNumberFromEmail(body.email) || body.rollNumber;
     const displayFullName = formatStudentDisplayName(
       body.fullName,
       batchInfo.department_code,
       batchInfo.batch_name,
-      body.rollNumber,
+      resolvedRollNumber,
     );
     const passwordHash = await bcrypt.hash(defaultPassword, 12);
 
@@ -206,7 +208,7 @@ export async function createStudentWithBatch(
     const studentRes = await executeStatement(
       conn,
       'INSERT INTO students (user_id, roll_number, department_id, phone) VALUES (?, ?, ?, ?)',
-      [userId, body.rollNumber, body.departmentId, body.phone ?? null],
+      [userId, resolvedRollNumber, body.departmentId, body.phone ?? null],
     );
     const studentId = Number(studentRes.insertId);
 
@@ -231,7 +233,7 @@ export async function createStudentWithBatch(
       entityType: 'STUDENT',
       entityId: studentId,
       details: {
-        rollNumber: body.rollNumber,
+        rollNumber: resolvedRollNumber,
         email: body.email.toLowerCase(),
         batchId: body.batchId,
       },
@@ -259,7 +261,7 @@ export async function createStudentWithBatch(
         rollNumber: created.rollNumber,
         fullName: created.fullName,
         email: created.email,
-        initialPassword: defaultPassword,
+        passwordPolicyNotice: 'Temporary initial password assigned securely; change on first login.',
       },
     };
   });
@@ -323,7 +325,7 @@ export async function resetStudentPassword(
       rollNumber: student.roll_number,
       fullName: student.full_name,
       email: student.email,
-      initialPassword: nextPassword,
+      passwordPolicyNotice: 'Temporary password reset securely; change on next login.',
     };
   });
 }
@@ -384,6 +386,21 @@ export async function updateStudent(
       );
     }
 
+    if (body.status && body.status !== 'ACTIVE') {
+      await executeStatement(
+        conn,
+        'UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL',
+        [existing.user_id],
+      );
+      await executeStatement(
+        conn,
+        `UPDATE student_login_sessions
+         SET is_active = 0, logout_at = NOW(), close_reason = 'DISCONNECTED'
+         WHERE user_id = ? AND is_active = 1`,
+        [existing.user_id],
+      );
+    }
+
     if (body.batchId !== undefined && body.batchId !== existing.batch_id) {
       await executeStatement(
         conn,
@@ -404,6 +421,76 @@ export async function updateStudent(
       entityType: 'STUDENT',
       entityId: studentId,
       details: body,
+      ipAddress,
+    });
+
+    const rows = await queryRows<StudentRow>(
+      conn,
+      `SELECT s.id, s.user_id, s.roll_number, u.email, u.full_name, s.phone,
+              s.department_id, d.code AS department_code,
+              sba.batch_id, b.name AS batch_name, u.status, u.is_test_account, s.version, s.created_at
+       FROM students s
+       INNER JOIN users u ON u.id = s.user_id
+       INNER JOIN departments d ON d.id = s.department_id
+       LEFT JOIN student_batch_assignments sba ON sba.student_id = s.id AND sba.is_current = 1
+       LEFT JOIN batches b ON b.id = sba.batch_id
+       WHERE s.id = ?`,
+      [studentId],
+    );
+    return mapStudentRow(rows[0]!);
+  });
+}
+
+export async function updateStudentAccountStatus(
+  actor: RequestUser,
+  studentId: number,
+  status: 'ACTIVE' | 'INACTIVE',
+  reason: string | undefined,
+  ipAddress: string | null,
+): Promise<StudentDto> {
+  return withTransaction(async (conn) => {
+    const existingRows = await queryRows<RowDataPacket & { user_id: number; status: string }>(
+      conn,
+      `SELECT s.id, s.user_id, u.status
+       FROM students s
+       INNER JOIN users u ON u.id = s.user_id
+       WHERE s.id = ? AND s.deleted_at IS NULL AND u.deleted_at IS NULL
+       FOR UPDATE`,
+      [studentId],
+    );
+    const existing = existingRows[0];
+    if (!existing) {
+      throw new NotFoundError('Student not found');
+    }
+
+    await executeStatement(
+      conn,
+      'UPDATE users SET status = ? WHERE id = ?',
+      [status, existing.user_id],
+    );
+
+    if (status !== 'ACTIVE') {
+      await executeStatement(
+        conn,
+        'UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL',
+        [existing.user_id],
+      );
+      await executeStatement(
+        conn,
+        `UPDATE student_login_sessions
+         SET is_active = 0, logout_at = NOW(), close_reason = 'DISCONNECTED'
+         WHERE user_id = ? AND is_active = 1`,
+        [existing.user_id],
+      );
+    }
+
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: status === 'ACTIVE' ? 'STUDENT_REACTIVATED' : 'STUDENT_DEACTIVATED',
+      entityType: 'STUDENT',
+      entityId: studentId,
+      details: { previousStatus: existing.status, newStatus: status, reason: reason ?? null },
       ipAddress,
     });
 

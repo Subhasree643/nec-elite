@@ -10,6 +10,7 @@ import { executeStatement, getPool, queryRows, withTransaction } from '../../db/
 import { RequestUser } from '../../middleware/auth';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../utils/errors';
 import { getStudentRoadmapControl } from '../study-plan/study-plan.service';
+import { dispatchScopedNotification } from '../notifications/notification-dispatcher.service';
 import { executeAgainstJudge0 } from '../submissions/judge0.client';
 import { updateStreakInTx } from '../submissions/submissions.service';
 
@@ -79,16 +80,26 @@ export async function listStudentAssessments(
   const membership = await getStudentBatchDept(user.studentId);
   if (!membership) return [];
 
-  await getStudentRoadmapControl(pool, user.studentId);
-  // Dual visibility conditions: (1) Approved/Published & VALID, (2) Scheduled date has arrived
+  const control = await getStudentRoadmapControl(pool, user.studentId);
+  // Dual visibility conditions + Strict Saturday-Only APS Test visibility using batch timezone (Asia/Kolkata)
   const conditions = [
     'a.batch_id = ?',
     '(a.department_id IS NULL OR a.department_id = ?)',
     "a.status IN ('PUBLISHED', 'COMPLETED', 'APPROVED')",
     "a.validation_status = 'VALID'",
-    'a.scheduled_date <= CURDATE()',
+    `(
+      (a.assessment_kind = 'SATURDAY_APTITUDE' AND ((a.scheduled_date = ? AND ? = 1) OR aa.id IS NOT NULL))
+      OR
+      (a.assessment_kind <> 'SATURDAY_APTITUDE' AND a.scheduled_date <= ?)
+    )`,
   ];
-  const values: unknown[] = [membership.batchId, membership.departmentId];
+  const values: unknown[] = [
+    membership.batchId,
+    membership.departmentId,
+    control.todayDateStr,
+    control.isSaturday ? 1 : 0,
+    control.todayDateStr,
+  ];
 
   if (typeof rawQuery.kind === 'string' && rawQuery.kind.trim()) {
     conditions.push('a.assessment_kind = ?');
@@ -153,11 +164,19 @@ export async function getStudentAssessmentDetail(
   if (String(row.validation_status) === 'FLAGGED') {
     throw new ForbiddenError('This assessment is flagged for validation correction');
   }
+  const control = await getStudentRoadmapControl(pool, user.studentId);
   const schedDateStr =
     row.scheduled_date instanceof Date
       ? row.scheduled_date.toISOString().slice(0, 10)
       : String(row.scheduled_date).slice(0, 10);
-  if (schedDateStr > new Date().toISOString().slice(0, 10)) {
+
+  if (row.assessment_kind === 'SATURDAY_APTITUDE') {
+    if (!row.attempt_id && (schedDateStr !== control.todayDateStr || !control.isSaturday)) {
+      throw new ForbiddenError(
+        'APS assessment is only accessible to students on its scheduled Saturday',
+      );
+    }
+  } else if (schedDateStr > control.todayDateStr) {
     throw new ForbiddenError('Assessment is locked until its scheduled calendar date arrives');
   }
 
@@ -300,11 +319,18 @@ export async function submitStudentAssessment(
   if (String(assess.validation_status) === 'FLAGGED') {
     throw new ForbiddenError('Assessment is flagged for correction and cannot accept submissions');
   }
+  const control = await getStudentRoadmapControl(pool, user.studentId);
   const assessSchedDate =
     assess.scheduled_date instanceof Date
       ? assess.scheduled_date.toISOString().slice(0, 10)
       : String(assess.scheduled_date).slice(0, 10);
-  if (assessSchedDate > new Date().toISOString().slice(0, 10)) {
+  if (assess.assessment_kind === 'SATURDAY_APTITUDE') {
+    if (assessSchedDate !== control.todayDateStr || !control.isSaturday) {
+      throw new ForbiddenError(
+        'APS assessment submissions are only permitted on the scheduled Saturday',
+      );
+    }
+  } else if (assessSchedDate > control.todayDateStr) {
     throw new ForbiddenError('Cannot submit an assessment before its scheduled calendar date');
   }
 
@@ -403,6 +429,17 @@ export async function submitStudentAssessment(
     );
 
     await updateStreakInTx(conn, user.studentId!);
+
+    await dispatchScopedNotification(conn, {
+      batchId: Number(assess.batch_id),
+      departmentId: assess.department_id ? Number(assess.department_id) : null,
+      targetUserIds: [user.id],
+      title: `Assessment Result Published: ${String(assess.title)}`,
+      message: `Your submission was graded: ${totalScore}/${maxScore} (${percentScore}%) — ${passed ? 'PASSED' : 'NEEDS IMPROVEMENT'}.`,
+      category: 'ASSESSMENT_RESULT',
+      dedupeKey: `ASSESS_RESULT::${assessmentId}::S${user.studentId}`,
+      createdById: null,
+    });
   });
 
   return getStudentAssessmentDetail(user, assessmentId);

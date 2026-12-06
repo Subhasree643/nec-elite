@@ -42,10 +42,6 @@ export function AdminDashboardPage() {
             <div className="kpi-value">{stats.totalBatches ?? 0}</div>
           </div>
           <div className="card">
-            <div className="kpi-label">Pending AI Questions</div>
-            <div className="kpi-value">{stats.pendingQuestions ?? 0}</div>
-          </div>
-          <div className="card">
             <div className="kpi-label">Total Submissions</div>
             <div className="kpi-value">{stats.totalSubmissions ?? 0}</div>
           </div>

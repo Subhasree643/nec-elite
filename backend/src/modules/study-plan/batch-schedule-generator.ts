@@ -1,6 +1,7 @@
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { CONTEST_STATUS, WEEKLY_AUTO_CONTEST_COMPOSITION } from '@nec-elite/constants';
 import { executeStatement, queryRows } from '../../db/pool';
+import { localDateTimeToUtcDate } from '../../utils/timezone';
 import {
   buildOriginalCodingProblem,
   buildOriginalMcqBatch,
@@ -13,6 +14,8 @@ import {
   validateCodingQuestionSpec,
   validateMcqBatchSpecs,
 } from '../assessments/question-validator';
+import { buildDailyAptitudeTask } from './aptitude-daily-generator';
+import { buildTopicSpecificHomeStudyTasks } from './home-study-generator';
 import type { ParsedMasterCourse, ParsedMasterWorkbook } from './master-timetable.parser';
 import {
   distributeCourseResourcesAcrossDays,
@@ -88,12 +91,25 @@ async function buildAndPersistBatchAcademicCalendar(
 ): Promise<{
   maxAcademicDay: number;
   computedEndDate: string;
+  batchTimezone: string;
   calendarByDay: Map<number, BatchCalendarDay>;
   sundayWindows: SundayContestWindow[];
 }> {
   const batchRows = await queryRows<
-    RowDataPacket & { start_date: Date | string; end_date: Date | string | null }
-  >(conn, 'SELECT start_date, end_date FROM batches WHERE id = ? LIMIT 1', [batchId]);
+    RowDataPacket & {
+      start_date: Date | string;
+      end_date: Date | string | null;
+      timezone: string | null;
+      include_saturdays: number;
+    }
+  >(
+    conn,
+    'SELECT start_date, end_date, timezone, include_saturdays FROM batches WHERE id = ? LIMIT 1',
+    [batchId],
+  );
+  const batchTimezone = batchRows[0]?.timezone?.trim() || 'Asia/Kolkata';
+  const includeSaturdays =
+    batchRows[0]?.include_saturdays !== undefined ? Boolean(batchRows[0].include_saturdays) : true;
 
   const startDateRaw = batchRows[0]?.start_date;
   const startDateStr = startDateRaw
@@ -148,7 +164,8 @@ async function buildAndPersistBatchAcademicCalendar(
     const ds = formatDateIso(cursor);
     const dow = cursor.getUTCDay();
     const isSunday = dow === 0 && !forcedWorkingDates.has(ds);
-    const isHoliday = holidayDates.has(ds);
+    const isHoliday =
+      holidayDates.has(ds) || (dow === 6 && !includeSaturdays && !forcedWorkingDates.has(ds));
 
     if (isSunday) {
       entries.push({
@@ -278,6 +295,7 @@ async function buildAndPersistBatchAcademicCalendar(
   return {
     maxAcademicDay,
     computedEndDate,
+    batchTimezone,
     calendarByDay,
     sundayWindows,
   };
@@ -321,7 +339,7 @@ export async function generateAutomatedBatchSchedulesInTx(
     if (range.endDay > workbookMaxDay) workbookMaxDay = range.endDay;
   }
 
-  const { maxAcademicDay, computedEndDate, calendarByDay, sundayWindows } =
+  const { maxAcademicDay, computedEndDate, batchTimezone, calendarByDay, sundayWindows } =
     await buildAndPersistBatchAcademicCalendar(conn, batchId, workbookMaxDay);
 
   const resourcesByCourseKey = new Map<string, Array<ParsedResourceItem & { id: number }>>();
@@ -509,11 +527,12 @@ export async function generateAutomatedBatchSchedulesInTx(
       );
       const companyCollegeRes = dayCollegeRes.filter((r) => r.resourceType === 'COMPANY_PROBLEM');
 
+      // Flexible duration-based daily learning activities derived directly from Excel course & assessment metadata (zero fixed clock timings)
       let slotOrder = 1;
       const insertCollegeSlot = async (slot: {
         courseId: number | null;
-        startTime: string;
-        endTime: string;
+        startTime?: string | null;
+        endTime?: string | null;
         durationMinutes: number;
         itemType: string;
         title: string;
@@ -535,8 +554,8 @@ export async function generateAutomatedBatchSchedulesInTx(
             importId,
             day,
             cal.dateStr,
-            slot.startTime,
-            slot.endTime,
+            slot.startTime ?? null,
+            slot.endTime ?? null,
             slot.durationMinutes,
             slotOrder++,
             slot.itemType,
@@ -551,11 +570,12 @@ export async function generateAutomatedBatchSchedulesInTx(
         collegeItemsCreated++;
       };
 
+      const baseCourseMinutes = Math.max(60, primaryCourse?.durationMinutes ?? 120);
       await insertCollegeSlot({
         courseId: primaryCourseId,
-        startTime: '09:15:00',
-        endTime: '10:30:00',
-        durationMinutes: 75,
+        startTime: null,
+        endTime: null,
+        durationMinutes: Math.max(45, Math.round(baseCourseMinutes * 0.45)),
         itemType: onlineCollegeRes.length > 0 ? 'ONLINE_COURSE' : 'TOPIC_LEARNING',
         title: primaryCourse
           ? `${primaryCourse.courseName} — Concept & Online Module`
@@ -567,9 +587,9 @@ export async function generateAutomatedBatchSchedulesInTx(
 
       await insertCollegeSlot({
         courseId: primaryCourseId,
-        startTime: '10:30:00',
-        endTime: '12:50:00',
-        durationMinutes: 140,
+        startTime: null,
+        endTime: null,
+        durationMinutes: Math.max(60, Math.round(baseCourseMinutes * 0.65)),
         itemType:
           codingCollegeRes.some((r) => r.resourceType === 'LAB') ? 'PRACTICAL' : 'CODING_PRACTICE',
         title: `Guided Coding & Practical Lab (${codingCollegeRes.length} workbook problem${codingCollegeRes.length === 1 ? '' : 's'})`,
@@ -586,8 +606,8 @@ export async function generateAutomatedBatchSchedulesInTx(
         const assessCourseId = courseIdByKey.get(assessCourse.canonicalKey) ?? null;
         await insertCollegeSlot({
           courseId: assessCourseId,
-          startTime: '13:50:00',
-          endTime: '15:20:00',
+          startTime: null,
+          endTime: null,
           durationMinutes: spec!.durationMinutes,
           itemType: 'ASSESSMENT',
           title: `Course Assessment: ${assessCourse.courseName}`,
@@ -606,8 +626,9 @@ export async function generateAutomatedBatchSchedulesInTx(
           const codingIssues: string[] = [];
           const seenCodingTitles = new Set<string>();
 
+          // Maintain Medium-to-Hard rigor on course assessments while preserving exact weekly Sunday contest 2E+2M+2H split
           for (let qIdx = 0; qIdx < codingToGenerate; qIdx++) {
-            const diff = qIdx === 0 ? 'EASY' : qIdx === 1 ? 'MEDIUM' : 'HARD';
+            const diff = qIdx < Math.ceil(codingToGenerate / 2) ? 'MEDIUM' : 'HARD';
             const problem = buildOriginalCodingProblem(
               `${assessCourse.courseName}: ${spec!.topicsText ?? ''} [A-${dept.code}-D${day}-Q${qIdx + 1}]`,
               diff,
@@ -703,15 +724,15 @@ export async function generateAutomatedBatchSchedulesInTx(
       } else {
         await insertCollegeSlot({
           courseId: primaryCourseId,
-          startTime: '13:50:00',
-          endTime: '15:20:00',
+          startTime: null,
+          endTime: null,
           durationMinutes: 90,
           itemType: companyCollegeRes.length > 0 ? 'COMPANY_PROBLEM' : 'CODING_PRACTICE',
           title:
             companyCollegeRes.length > 0
               ? `Company Interview Practice (${companyCollegeRes.length} item${companyCollegeRes.length === 1 ? '' : 's'})`
               : `Problem Solving & Practical Application`,
-          description: `Afternoon session focused on ${dayTopics.join('; ')}`,
+          description: `Session focused on ${dayTopics.join('; ')}`,
           resources: companyCollegeRes,
           sourceTag: companyCollegeRes.length > 0 ? 'WORKBOOK_RESOURCE' : 'SYLLABUS_DERIVED',
         });
@@ -719,9 +740,9 @@ export async function generateAutomatedBatchSchedulesInTx(
 
       await insertCollegeSlot({
         courseId: primaryCourseId,
-        startTime: '15:20:00',
-        endTime: '16:30:00',
-        durationMinutes: 70,
+        startTime: null,
+        endTime: null,
+        durationMinutes: 60,
         itemType: 'TOPIC_LEARNING',
         title: `Topic Mastery & Code Walkthrough — Day ${day}`,
         description: `Consolidate Day ${day} concepts: ${dayTopics.join(' | ')}`,
@@ -734,26 +755,27 @@ export async function generateAutomatedBatchSchedulesInTx(
       const aptCourseId = deptAptitudeCourse
         ? courseIdByKey.get(deptAptitudeCourse.canonicalKey) ?? null
         : null;
+      const aptDuration = Math.max(30, deptAptitudeCourse?.durationMinutes ?? 45);
+      const dailyAptitude = buildDailyAptitudeTask({
+        academicDayNumber: day,
+        weekNumber: cal.weekNumber,
+        practiceRoadmapText: deptAptitudeCourse?.practiceResources,
+      });
 
       await insertCollegeSlot({
         courseId: aptCourseId,
-        startTime: '16:30:00',
-        endTime: '17:15:00',
-        durationMinutes: 45,
+        startTime: null,
+        endTime: null,
+        durationMinutes: aptDuration,
         itemType: 'APTITUDE',
         title: isMonthlyDay
-          ? `Monthly Aptitude Mock Test (60 Qs, 60 min) + Daily Drill`
+          ? `Monthly Aptitude Mock Test (60 Qs, 60 min) + ${dailyAptitude.topicName}`
           : isSaturday
-            ? `Saturday Aptitude Test (30 Qs, 30 min) + Daily Practice`
-            : `23GN04C Aptitude Excellence — Daily 45-min Practice (Day ${day})`,
-        description:
-          deptAptitudeCourse?.practiceResources ??
-          'Daily target: 20 questions (Quant, Reasoning, Verbal, Data Interpretation)',
-        resources:
-          aptitudeResources.length > 0
-            ? [aptitudeResources[day % aptitudeResources.length]!]
-            : [],
-        sourceTag: deptAptitudeCourse ? 'WORKBOOK_RESOURCE' : 'SYSTEM_SUPPLEMENTARY',
+            ? `APS Saturday Aptitude Test (30 Qs, 30 min) + ${dailyAptitude.topicName}`
+            : dailyAptitude.title,
+        description: dailyAptitude.description,
+        resources: dailyAptitude.resources,
+        sourceTag: deptAptitudeCourse ? 'WORKBOOK_RESOURCE' : 'SYLLABUS_DERIVED',
       });
 
       if (isSaturday && !scheduledAptitudeDates.has(`SAT::${cal.dateStr}`)) {
@@ -885,17 +907,13 @@ export async function generateAutomatedBatchSchedulesInTx(
         }
       }
 
-      const homeOnline = dayHomeRes.filter(
-        (r) => r.resourceType === 'ONLINE_COURSE' || r.resourceType === 'BOOK',
-      );
-      const homeCoding = dayHomeRes.filter((r) =>
-        ['LEETCODE', 'CODEFORCES', 'CSES', 'CODECHEF', 'HACKERRANK', 'LAB', 'QUIZ', 'OTHER'].includes(
-          r.resourceType,
-        ),
-      );
-      const homeCompany = dayHomeRes.filter((r) => r.resourceType === 'COMPANY_PROBLEM');
-
-      const totalHomeMinutes = 330;
+      const homeTasks = buildTopicSpecificHomeStudyTasks({
+        academicDayNumber: day,
+        dayTopics,
+        primaryCourse,
+        workbookHomeResources: dayHomeRes,
+      });
+      const totalHomeMinutes = homeTasks.reduce((sum, t) => sum + t.durationMinutes, 0);
       const hspRes = await executeStatement(
         conn,
         `INSERT INTO home_study_plans
@@ -913,80 +931,6 @@ export async function generateAutomatedBatchSchedulesInTx(
       );
       const homePlanId = Number(hspRes.insertId);
       homeStudyPlansCreated++;
-
-      const homeTasks: Array<{
-        taskType: string;
-        title: string;
-        description: string;
-        topicName: string;
-        durationMinutes: number;
-        resources: ParsedResourceItem[];
-        sourceTag: 'WORKBOOK_RESOURCE' | 'SYLLABUS_DERIVED' | 'SYSTEM_SUPPLEMENTARY';
-      }> = [
-        {
-          taskType: 'REVISION',
-          title: `Revise Day ${day} College Concepts & Notes`,
-          description: `Consolidate class notes, key edge cases, and complexity tradeoffs for: ${dayTopics.join('; ')}`,
-          topicName: dayTopics[0] ?? `Day ${day} Topic`,
-          durationMinutes: 60,
-          resources: [],
-          sourceTag: 'SYLLABUS_DERIVED',
-        },
-        {
-          taskType: 'ONLINE_RESOURCE',
-          title:
-            homeOnline.length > 0
-              ? `Evening Online Course Study (${homeOnline.length} workbook resource${homeOnline.length === 1 ? '' : 's'})`
-              : `[System Supplementary] Additional Concept Review`,
-          description:
-            homeOnline.length > 0
-              ? `Watch/read supplementary workbook lectures reinforcing Day ${day}.`
-              : `Generated supplementary reading on today's syllabus.`,
-          topicName: dayTopics[0] ?? `Day ${day} Topic`,
-          durationMinutes: 60,
-          resources: homeOnline,
-          sourceTag: homeOnline.length > 0 ? 'WORKBOOK_RESOURCE' : 'SYSTEM_SUPPLEMENTARY',
-        },
-        {
-          taskType: 'CODING_PROBLEM',
-          title:
-            homeCoding.length > 0
-              ? `Independent Coding Practice (${homeCoding.length} workbook problem${homeCoding.length === 1 ? '' : 's'})`
-              : `[System Supplementary] Additional Coding Implementation Drill`,
-          description:
-            homeCoding.length > 0
-              ? `Solve evening problem set (distinct from morning college set) for ${dayTopics[0] ?? 'today'}.`
-              : `Generated supplementary coding drill on today's syllabus.`,
-          topicName: dayTopics[0] ?? `Day ${day} Topic`,
-          durationMinutes: 90,
-          resources: homeCoding,
-          sourceTag: homeCoding.length > 0 ? 'WORKBOOK_RESOURCE' : 'SYSTEM_SUPPLEMENTARY',
-        },
-        {
-          taskType: 'COMPANY_PROBLEM',
-          title:
-            homeCompany.length > 0
-              ? `Company Interview Problem Prep (${homeCompany.length} problem${homeCompany.length === 1 ? '' : 's'})`
-              : `[System Supplementary] Interview Variant Practice`,
-          description:
-            homeCompany.length > 0
-              ? `Solve company-reported interview problems tied to today's topic.`
-              : `Generated supplementary interview-style follow-up practice on today's syllabus.`,
-          topicName: dayTopics[0] ?? `Day ${day} Topic`,
-          durationMinutes: 60,
-          resources: homeCompany,
-          sourceTag: homeCompany.length > 0 ? 'WORKBOOK_RESOURCE' : 'SYSTEM_SUPPLEMENTARY',
-        },
-        {
-          taskType: 'CONCEPTUAL_MCQ',
-          title: `[System Supplementary] Conceptual MCQs & Aptitude Quick Check`,
-          description: `Generated conceptual verification questions & error log review strictly on Day ${day} topics.`,
-          topicName: dayTopics[0] ?? `Day ${day} Topic`,
-          durationMinutes: 60,
-          resources: [],
-          sourceTag: 'SYSTEM_SUPPLEMENTARY',
-        },
-      ];
 
       if (homeTasks.length > 0) {
         const htPh = homeTasks.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
@@ -1039,12 +983,11 @@ export async function generateAutomatedBatchSchedulesInTx(
     const weekTopics = Array.from(weekTopicsSet);
     const primaryWeekTopic = weekTopics[0] ?? `Week ${win.weekNumber} Core Curriculum`;
 
-    const sundayDate = win.sundayDateObj;
-    const mondayAfter = addDaysUtc(sundayDate, 1);
-
-    const startTime = new Date(sundayDate.getTime() + 9 * 3600_000);
-    const endTime = new Date(sundayDate.getTime() + 21 * 3600_000);
-    const leaderboardPublishAt = new Date(mondayAfter.getTime());
+    const mondayDateStr = formatDateIso(addDaysUtc(win.sundayDateObj, 1));
+    // Open weekly contest across the entire scheduled Sunday (00:00:00 -> 23:59:59 in batch timezone)
+    const startTime = localDateTimeToUtcDate(win.sundayDateStr, '00:00:00', batchTimezone);
+    const endTime = localDateTimeToUtcDate(win.sundayDateStr, '23:59:59', batchTimezone);
+    const leaderboardPublishAt = localDateTimeToUtcDate(mondayDateStr, '00:00:00', batchTimezone);
 
     const topicId = await ensureTopicIdInTx(
       conn,

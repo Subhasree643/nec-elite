@@ -101,7 +101,7 @@ export default function StudentRoadmapScreen() {
       >
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
           <PrimaryButton
-            label="In-College (9:15–5:15)"
+            label="Daily Modules"
             variant={tab === 'college' ? 'primary' : 'secondary'}
             onPress={() => setTab('college')}
           />
@@ -143,7 +143,7 @@ export default function StudentRoadmapScreen() {
             return (
               <MobileCard
                 key={item.id}
-                title={`Day ${item.academicDayNumber} • ${item.startTime}–${item.endTime}`}
+                title={`Day ${item.academicDayNumber} • ${item.startTime && item.endTime ? `${item.startTime}–${item.endTime}` : `${item.durationMinutes} min`}`}
                 subtitle={`${item.itemType} • ${item.scheduledDate}`}
               >
                 <Text style={{ fontWeight: '700' }}>{item.title}</Text>
@@ -208,8 +208,11 @@ export default function StudentRoadmapScreen() {
                     <Text style={{ fontWeight: '700' }}>
                       [{task.taskType}] {task.title} ({task.durationMinutes}m)
                     </Text>
+                    {task.description ? (
+                      <Text style={{ fontSize: 12, color: '#334155' }}>{task.description}</Text>
+                    ) : null}
                     <Text style={{ fontSize: 11, color: '#475569' }}>
-                      Source: {task.sourceTag}
+                      {task.sourceTag === 'WORKBOOK_RESOURCE' ? 'Workbook Resource' : 'Topic Practice'}
                     </Text>
                     {task.resources.map((r, idx) =>
                       r.url && r.linkAvailable ? (

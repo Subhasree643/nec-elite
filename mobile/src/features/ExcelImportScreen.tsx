@@ -190,14 +190,16 @@ export function ExcelImportScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coord
               resetAll();
             }}
           />
-          <PrimaryButton
-            label="Custom Plan"
-            variant={mode === 'studyPlan' ? 'primary' : 'secondary'}
-            onPress={() => {
-              setMode('studyPlan');
-              resetAll();
-            }}
-          />
+          {rolePrefix !== 'admin' && (
+            <PrimaryButton
+              label="Custom Plan"
+              variant={mode === 'studyPlan' ? 'primary' : 'secondary'}
+              onPress={() => {
+                setMode('studyPlan');
+                resetAll();
+              }}
+            />
+          )}
         </View>
       </MobileCard>
 
@@ -395,7 +397,7 @@ export function ExcelImportScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coord
           </Text>
           {committed.issuedCredentials?.slice(0, 8).map((c) => (
             <Text key={c.studentId} style={{ fontSize: 12 }}>
-              {c.rollNumber}: {c.email} / {c.initialPassword}
+              {c.rollNumber}: {c.email} — {c.passwordPolicyNotice ?? 'Default credential set securely'}
             </Text>
           ))}
         </MobileCard>

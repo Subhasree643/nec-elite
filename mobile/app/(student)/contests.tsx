@@ -3,6 +3,12 @@ import { Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  LANGUAGE_STARTER_CODE,
+  PROGRAMMING_LANGUAGES,
+  type ProgrammingLanguage,
+} from '@nec-elite/constants';
+import { MobileCodeEditor } from '../../src/components/MobileCodeEditor';
+import {
   MobileBadge,
   MobileCard,
   MobilePagination,
@@ -19,6 +25,9 @@ export default function StudentContestsScreen() {
   const [page, setPage] = useState(1);
   const [activeAssessmentId, setActiveAssessmentId] = useState<number | null>(null);
   const [mcqAnswers, setMcqAnswers] = useState<Record<string, number>>({});
+  const [codingAnswers, setCodingAnswers] = useState<
+    Record<number, { language: ProgrammingLanguage; sourceCode: string }>
+  >({});
 
   const contestsQuery = useQuery({
     queryKey: ['mobile-student-contests', page],
@@ -37,11 +46,21 @@ export default function StudentContestsScreen() {
   });
 
   const submitAssessMutation = useMutation({
-    mutationFn: () =>
-      mobileApiClient.submitStudentAssessment(activeAssessmentId!, {
+    mutationFn: () => {
+      const detail = assessDetailQuery.data?.data;
+      const codingList = (detail?.codingQuestions ?? []).map((q) => {
+        const cur = codingAnswers[q.id];
+        return {
+          questionId: q.id,
+          language: cur?.language ?? PROGRAMMING_LANGUAGES.PYTHON,
+          sourceCode: cur?.sourceCode ?? LANGUAGE_STARTER_CODE.PYTHON,
+        };
+      });
+      return mobileApiClient.submitStudentAssessment(activeAssessmentId!, {
         mcqAnswers,
-        codingAnswers: [],
-      }),
+        codingAnswers: codingList,
+      });
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['mobile-student-assessments'] });
       void qc.invalidateQueries({ queryKey: ['mobile-student-assess-detail', activeAssessmentId] });
@@ -76,7 +95,7 @@ export default function StudentContestsScreen() {
           loading={contestsQuery.isLoading}
           error={contestsQuery.error}
           empty={contestsQuery.data?.data.length === 0}
-          emptyMessage="No published contests available for your batch."
+          emptyMessage="No published contests available for your batch right now."
         >
           {contestsQuery.data?.data.map((c) => (
             <MobileCard
@@ -110,7 +129,7 @@ export default function StudentContestsScreen() {
           loading={assessmentsQuery.isLoading}
           error={assessmentsQuery.error}
           empty={(assessmentsQuery.data?.data ?? []).length === 0}
-          emptyMessage="No assessments scheduled yet."
+          emptyMessage="No assessments scheduled right now. Saturday Aptitude (APS) tests appear only on their scheduled Saturday."
         >
           {(assessmentsQuery.data?.data ?? []).map((a) => (
             <MobileCard
@@ -128,6 +147,7 @@ export default function StudentContestsScreen() {
                 label={a.attempt ? 'View Result' : 'Start Assessment'}
                 onPress={() => {
                   setMcqAnswers({});
+                  setCodingAnswers({});
                   setActiveAssessmentId(a.id);
                 }}
               />
@@ -140,12 +160,65 @@ export default function StudentContestsScreen() {
               subtitle={`Proctored: ${assessDetailQuery.data.data.proctoringMode ?? 'Standard'}`}
             >
               {assessDetailQuery.data.data.attempt ? (
-                <Text>
-                  Submitted! Score: {assessDetailQuery.data.data.attempt.percentScore}%
-                </Text>
+                <View style={{ gap: 6 }}>
+                  <Text style={{ fontWeight: '700', color: '#047857' }}>
+                    Submitted! Score: {assessDetailQuery.data.data.attempt.percentScore}% (MCQ:{' '}
+                    {assessDetailQuery.data.data.attempt.mcqScore}, Coding:{' '}
+                    {assessDetailQuery.data.data.attempt.codingScore})
+                  </Text>
+                </View>
               ) : (
                 <>
-                  {assessDetailQuery.data.data.mcqs.slice(0, 15).map((m, i) => (
+                  {assessDetailQuery.data.data.codingQuestions.map((cq, qIdx) => {
+                    const cur = codingAnswers[cq.id] ?? {
+                      language: PROGRAMMING_LANGUAGES.PYTHON,
+                      sourceCode: LANGUAGE_STARTER_CODE.PYTHON,
+                    };
+                    return (
+                      <View
+                        key={cq.id}
+                        style={{ gap: 6, borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 8 }}
+                      >
+                        <Text style={{ fontWeight: '700', fontSize: 13 }}>
+                          Coding Q{qIdx + 1}: {cq.title} ({cq.difficulty})
+                        </Text>
+                        <Text style={{ fontSize: 12, color: '#334155' }}>{cq.description}</Text>
+                        <View style={{ flexDirection: 'row', gap: 6 }}>
+                          {(['PYTHON', 'JAVA', 'CPP'] as ProgrammingLanguage[]).map((lang) => (
+                            <PrimaryButton
+                              key={lang}
+                              label={lang}
+                              variant={cur.language === lang ? 'primary' : 'secondary'}
+                              onPress={() =>
+                                setCodingAnswers((prev) => ({
+                                  ...prev,
+                                  [cq.id]: { language: lang, sourceCode: LANGUAGE_STARTER_CODE[lang] },
+                                }))
+                              }
+                            />
+                          ))}
+                        </View>
+                        <MobileCodeEditor
+                          language={cur.language}
+                          onChangeLanguage={(lang) =>
+                            setCodingAnswers((prev) => ({
+                              ...prev,
+                              [cq.id]: { language: lang, sourceCode: LANGUAGE_STARTER_CODE[lang] },
+                            }))
+                          }
+                          value={cur.sourceCode}
+                          onChangeValue={(val) =>
+                            setCodingAnswers((prev) => ({
+                              ...prev,
+                              [cq.id]: { language: cur.language, sourceCode: val },
+                            }))
+                          }
+                        />
+                      </View>
+                    );
+                  })}
+
+                  {assessDetailQuery.data.data.mcqs.map((m, i) => (
                     <View key={m.id} style={{ gap: 4, borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 6 }}>
                       <Text style={{ fontWeight: '600', fontSize: 12 }}>
                         Q{i + 1}: {m.questionText}

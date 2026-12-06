@@ -10,10 +10,12 @@ import type {
   AuthUser,
   BadgeDto,
   BatchDto,
+  BatchEditImpactDto,
   CollegeScheduleItemDto,
   ContestDetailForStudentDto,
   ContestDto,
   CoordinatorDto,
+  DailyNotificationSettingsDto,
   DepartmentDto,
   ExcelCommitResponse,
   ExcelPreviewResponse,
@@ -29,9 +31,12 @@ import type {
   NotificationDto,
   PaginatedResponse,
   PersonalizedStudyTaskDto,
+  ProctoringEventDto,
+  ProctoringSessionDto,
   ScheduleChangeHistoryDto,
   StudentCreatedResponseDto,
   StudentDto,
+  StudentLoginActivitySessionDto,
   StudentRoadmapMetaDto,
   StudentStreakDto,
   StudyPlanCommitResponse,
@@ -301,6 +306,13 @@ export class NecEliteApiClient {
     });
   }
 
+  updateDepartment(id: number, body: { code?: string; emailCode?: string | null; name?: string }) {
+    return this.request<ApiSuccessResponse<DepartmentDto>>(`/api/v1/admin/departments/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
   listBatches(rolePrefix: 'admin' | 'coordinator', params?: PaginationParams) {
     return this.request<PaginatedResponse<BatchDto>>(
       `/api/v1/${rolePrefix}/batches${toQueryString(params as Record<string, unknown>)}`,
@@ -314,6 +326,9 @@ export class NecEliteApiClient {
     academicYear: string;
     startDate: string;
     endDate?: string | null;
+    timezone?: string;
+    dailyNotificationTime?: string;
+    includeSaturdays?: boolean;
     status?: string;
   }) {
     return this.request<ApiSuccessResponse<BatchDto>>('/api/v1/admin/batches', {
@@ -322,11 +337,41 @@ export class NecEliteApiClient {
     });
   }
 
+  previewBatchEditImpact(id: number, body: Record<string, unknown>) {
+    return this.request<ApiSuccessResponse<BatchEditImpactDto>>(
+      `/api/v1/admin/batches/${id}/edit-impact-preview`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
   updateBatch(id: number, body: Record<string, unknown>) {
     return this.request<ApiSuccessResponse<BatchDto>>(`/api/v1/admin/batches/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
     });
+  }
+
+  getNotificationSettings(batchId?: number) {
+    return this.request<ApiSuccessResponse<DailyNotificationSettingsDto>>(
+      `/api/v1/admin/settings/notifications${toQueryString({ batchId })}`,
+    );
+  }
+
+  updateNotificationSettings(body: {
+    dailyNotificationTime: string;
+    timezone?: string;
+    batchId?: number;
+  }) {
+    return this.request<ApiSuccessResponse<DailyNotificationSettingsDto>>(
+      '/api/v1/admin/settings/notifications',
+      {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      },
+    );
   }
 
   setGlobalFutureTasksVisibility(allowFutureTasks: boolean) {
@@ -355,6 +400,36 @@ export class NecEliteApiClient {
       method: 'POST',
       body: JSON.stringify(body),
     });
+  }
+
+  updateCoordinator(
+    id: number,
+    body: { fullName?: string; status?: 'ACTIVE' | 'INACTIVE' | 'LOCKED'; batchIds?: number[] },
+  ) {
+    return this.request<ApiSuccessResponse<{ updated: boolean }>>(`/api/v1/admin/coordinators/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
+  updateCoordinatorStatus(id: number, status: 'ACTIVE' | 'INACTIVE', reason?: string) {
+    return this.request<ApiSuccessResponse<{ id: number; status: 'ACTIVE' | 'INACTIVE' }>>(
+      `/api/v1/admin/coordinators/${id}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status, reason }),
+      },
+    );
+  }
+
+  updateStudentStatus(studentId: number, status: 'ACTIVE' | 'INACTIVE', reason?: string) {
+    return this.request<ApiSuccessResponse<StudentDto>>(
+      `/api/v1/admin/students/${studentId}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status, reason }),
+      },
+    );
   }
 
   listStudents(rolePrefix: 'admin' | 'coordinator', params?: PaginationParams) {
@@ -1048,6 +1123,139 @@ export class NecEliteApiClient {
       {
         method: 'POST',
         body: JSON.stringify(body),
+      },
+    );
+  }
+
+  // Student Session Activity (48h retention + Excel Export)
+  recordStudentHeartbeat(body: {
+    pagePath: string;
+    eventType?: string;
+    details?: string | null;
+    isClosing?: boolean;
+  }) {
+    return this.request<ApiSuccessResponse<{ sessionId: number; activeSeconds: number }>>(
+      '/api/v1/student/activity/heartbeat',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
+  listAdminLoginActivity(params?: {
+    batchId?: number;
+    departmentId?: number;
+    search?: string;
+    date?: string;
+  }) {
+    return this.request<
+      ApiSuccessResponse<{
+        sessions: StudentLoginActivitySessionDto[];
+        retentionHours: number;
+      }>
+    >(`/api/v1/admin/login-activity${toQueryString(params as Record<string, unknown>)}`);
+  }
+
+  async downloadLoginActivityExcel(params?: {
+    batchId?: number;
+    departmentId?: number;
+    search?: string;
+    date?: string;
+  }): Promise<Blob> {
+    const token = await this.tokenStore.getAccessToken();
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/admin/login-activity/export${toQueryString(params as Record<string, unknown>)}`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: 'include',
+      },
+    );
+    if (!res.ok) {
+      throw new Error(`Export failed with HTTP ${res.status}`);
+    }
+    return res.blob();
+  }
+
+  // Exam & Contest Proctoring / Invigilation
+  startProctoringSession(body: {
+    assessmentId?: number | null;
+    contestId?: number | null;
+    consentAccepted: boolean;
+    cameraStatus: 'NOT_STARTED' | 'ACTIVE' | 'DENIED' | 'DISCONNECTED' | 'FAILED';
+  }) {
+    return this.request<ApiSuccessResponse<{ sessionId: number; flaggedForReview: boolean }>>(
+      '/api/v1/student/proctoring/session/start',
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+  }
+
+  recordProctoringEvent(
+    sessionId: number,
+    body: {
+      eventType: ProctoringEventDto['eventType'];
+      cameraStatus?: 'NOT_STARTED' | 'ACTIVE' | 'DENIED' | 'DISCONNECTED' | 'FAILED';
+      details?: string | null;
+    },
+  ) {
+    return this.request<
+      ApiSuccessResponse<{
+        violationCount: number;
+        tabSwitchCount: number;
+        copyPasteCount: number;
+        flaggedForReview: boolean;
+        warningMessage: string | null;
+      }>
+    >(`/api/v1/student/proctoring/session/${sessionId}/event`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  uploadProctoringSnapshot(
+    sessionId: number,
+    body: {
+      cameraStatus: 'NOT_STARTED' | 'ACTIVE' | 'DENIED' | 'DISCONNECTED' | 'FAILED';
+      snapshotBase64?: string | null;
+    },
+  ) {
+    return this.request<ApiSuccessResponse<{ updated: boolean }>>(
+      `/api/v1/student/proctoring/session/${sessionId}/snapshot`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+  }
+
+  endProctoringSession(sessionId: number) {
+    return this.request<ApiSuccessResponse<{ ended: boolean }>>(
+      `/api/v1/student/proctoring/session/${sessionId}/end`,
+      { method: 'POST' },
+    );
+  }
+
+  listInvigilationSessions(
+    rolePrefix: 'admin' | 'coordinator',
+    params?: { batchId?: number; activeOnly?: boolean },
+  ) {
+    return this.request<ApiSuccessResponse<ProctoringSessionDto[]>>(
+      `/api/v1/${rolePrefix}/invigilation/sessions${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
+  getInvigilationSessionEvents(
+    rolePrefix: 'admin' | 'coordinator',
+    sessionId: number,
+  ) {
+    return this.request<ApiSuccessResponse<ProctoringEventDto[]>>(
+      `/api/v1/${rolePrefix}/invigilation/sessions/${sessionId}/events`,
+    );
+  }
+
+  runDailyNotificationsJob(targetDate?: string) {
+    return this.request<ApiSuccessResponse<{ sentNotifications: number; recipientsCount: number }>>(
+      '/api/v1/admin/notifications/run-daily-job',
+      {
+        method: 'POST',
+        body: JSON.stringify(targetDate ? { targetDate } : {}),
       },
     );
   }

@@ -289,7 +289,7 @@ export function TimetableScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordin
                 <MobileCard
                   key={item.id}
                   title={item.title}
-                  subtitle={`${item.startTime}–${item.endTime} (${item.durationMinutes}m) • ${item.itemType}`}
+                  subtitle={`${item.startTime && item.endTime ? `${item.startTime}–${item.endTime} (${item.durationMinutes}m)` : `${item.durationMinutes} min`} • ${item.itemType}`}
                 >
                   {item.description && (
                     <Text style={{ fontSize: 12, color: '#475569' }}>{item.description}</Text>

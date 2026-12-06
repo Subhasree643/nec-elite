@@ -52,6 +52,9 @@ interface NotificationRow extends RowDataPacket {
   title: string;
   message: string;
   category: string;
+  reference_type: string | null;
+  reference_id: number | null;
+  target_path: string | null;
   is_read: number;
   read_at: Date | null;
   created_at: Date;
@@ -83,7 +86,9 @@ export async function listUserNotifications(userId: number, rawQuery: unknown) {
 
   const cursor = decodeCursor((rawQuery as { cursor?: string })?.cursor);
   let sql = `
-    SELECT nr.id, n.title, n.message, n.category, nr.is_read, nr.read_at, nr.created_at
+    SELECT nr.id, n.title, n.message, n.category,
+           n.reference_type, n.reference_id, n.target_path,
+           nr.is_read, nr.read_at, nr.created_at
     FROM notification_recipients nr
     INNER JOIN notifications n ON n.id = nr.notification_id
     WHERE ${where}
@@ -106,6 +111,9 @@ export async function listUserNotifications(userId: number, rawQuery: unknown) {
     title: r.title,
     message: r.message,
     category: r.category,
+    referenceType: r.reference_type ? String(r.reference_type) : null,
+    referenceId: r.reference_id ? Number(r.reference_id) : null,
+    targetPath: r.target_path ? String(r.target_path) : null,
     isRead: Boolean(r.is_read),
     readAt: r.read_at ? new Date(r.read_at).toISOString() : null,
     createdAt: new Date(r.created_at).toISOString(),

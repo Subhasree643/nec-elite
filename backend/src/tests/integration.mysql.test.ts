@@ -131,8 +131,8 @@ describe('NEC Elite Platform - Live MySQL InnoDB Integration & ACID Tests', () =
         .send({ decision: 'APPROVED', version: 1 });
       expect(coordForbiddenContestApprove.status).toBe(403);
 
-      // 5. Excel Import (default password nec@123 + formatted username + leading zero preservation)
-      const s1Email = `s1.${suffix}@nec.edu.in`;
+      // 5. Excel Import (email-prefix Student ID + formatted username + leading zero preservation + no password exposure)
+      const s1Email = `00${suffix}1@nec.edu.in`;
       createdUserEmails.push(s1Email);
       const wb = XLSX.utils.book_new();
       const ws = XLSX.utils.aoa_to_sheet([
@@ -181,11 +181,15 @@ describe('NEC Elite Platform - Live MySQL InnoDB Integration & ACID Tests', () =
       expect(commitRes.body.data.importedCount).toBe(1);
       const issuedCred = commitRes.body.data.issuedCredentials[0] as {
         studentId: number;
+        rollNumber: string;
         email: string;
-        initialPassword: string;
+        passwordPolicyNotice?: string;
+        initialPassword?: string;
         fullName: string;
       };
-      expect(issuedCred.initialPassword).toBe('nec@123');
+      expect(issuedCred.initialPassword).toBeUndefined();
+      expect(issuedCred.rollNumber).toBe(`00${suffix}1`);
+      expect(issuedCred.passwordPolicyNotice).toBeTruthy();
       expect(issuedCred.fullName).toBe(`SUBHASREE G B - CS${suffix.slice(-3)} 2024`);
 
       // Double-commit must fail cleanly

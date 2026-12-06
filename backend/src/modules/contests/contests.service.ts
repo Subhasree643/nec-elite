@@ -25,7 +25,7 @@ import {
   parsePaginationParams,
 } from '../../utils/pagination';
 import { recordAuditLog } from '../audit/audit.service';
-import { sendBatchNotification } from '../notifications/notifications.service';
+import { dispatchScopedNotification } from '../notifications/notification-dispatcher.service';
 import { updateStreakInTx } from '../submissions/submissions.service';
 
 interface ContestRow extends RowDataPacket {
@@ -310,11 +310,14 @@ export async function publishContest(
       throw new VersionConflictError('Contest state or version changed concurrently');
     }
 
-    await sendBatchNotification(conn, {
+    await dispatchScopedNotification(conn, {
       batchId: existing.batchId,
-      title: `New Weekly Contest: ${existing.title}`,
-      message: `Contest scheduled from ${existing.startTime} to ${existing.endTime}.`,
+      title: `Weekly Contest Published: ${existing.title}`,
+      message: `Your contest "${existing.title}" is published and scheduled from ${new Date(existing.startTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} to ${new Date(existing.endTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}.`,
       category: 'CONTEST_PUBLISHED',
+      referenceType: 'CONTEST',
+      referenceId: contestId,
+      targetPath: `/student/contests/${contestId}`,
       createdById: actor.id,
     });
 
@@ -348,8 +351,8 @@ export async function listContests(user: RequestUser, rawQuery: unknown) {
     }
     conditions.push('c.batch_id = ?');
     values.push(user.batchId);
-    // Students only see contests after approval/publication AND on/after scheduled Sunday date/time
-    conditions.push("c.status IN ('APPROVED', 'PUBLISHED', 'COMPLETED')");
+    // Students only see published/completed valid contests whose open window has begun
+    conditions.push("c.status IN ('PUBLISHED', 'COMPLETED')");
     conditions.push("c.validation_status = 'VALID'");
     conditions.push('c.start_time <= NOW()');
   } else {
@@ -426,7 +429,7 @@ export async function getStudentContestDetail(
     throw new ForbiddenError('Contest does not belong to your batch');
   }
   if (
-    !['APPROVED', 'PUBLISHED', 'COMPLETED'].includes(contest.status) ||
+    !['PUBLISHED', 'COMPLETED'].includes(contest.status) ||
     contest.validationStatus === 'FLAGGED' ||
     new Date(contest.startTime).getTime() > Date.now()
   ) {

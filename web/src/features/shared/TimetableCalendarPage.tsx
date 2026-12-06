@@ -197,8 +197,8 @@ export function TimetableCalendarPage({
       await apiClient.editCollegeScheduleItem(rolePrefix, editItem.id, {
         title: editItem.title,
         description: editItem.description,
-        startTime: editItem.startTime,
-        endTime: editItem.endTime,
+        startTime: editItem.startTime || null,
+        endTime: editItem.endTime || null,
         durationMinutes: editItem.durationMinutes,
         reason: editItem.reason,
       });
@@ -429,14 +429,14 @@ export function TimetableCalendarPage({
                 }
               >
                 <p style={{ marginTop: 0, color: 'var(--text-muted)', fontSize: 13 }}>
-                  In-College hours: <strong>09:15 AM – 05:15 PM</strong> (Lunch Break <strong>12:50 PM – 01:50 PM</strong>). Inspecting all resources, practice problems, assessments &amp; 5–6h Home Study for Day {selectedDay}.
+                  Flexible duration-based schedule derived from uploaded batch workbook (no fixed clock/lunch restrictions). Inspecting all resources, practice problems, assessments &amp; 5–6h Home Study for Day {selectedDay}.
                 </p>
 
                 <div className="table-wrap">
                   <table>
                     <thead>
                       <tr>
-                        <th>Time</th>
+                        <th>Duration / Window</th>
                         <th>Type</th>
                         <th>Activity &amp; Resources</th>
                         <th>Status</th>
@@ -447,7 +447,9 @@ export function TimetableCalendarPage({
                       {dayCollegeItems.map((item) => (
                         <tr key={item.id}>
                           <td style={{ whiteSpace: 'nowrap' }}>
-                            {item.startTime}–{item.endTime} ({item.durationMinutes}m)
+                            {item.startTime && item.endTime
+                              ? `${item.startTime}–${item.endTime} (${item.durationMinutes}m)`
+                              : `${item.durationMinutes} min`}
                           </td>
                           <td>
                             <StatusBadge value={item.itemType} />
@@ -494,8 +496,8 @@ export function TimetableCalendarPage({
                                   id: item.id,
                                   title: item.title,
                                   description: item.description ?? '',
-                                  startTime: item.startTime,
-                                  endTime: item.endTime,
+                                  startTime: item.startTime ?? '',
+                                  endTime: item.endTime ?? '',
                                   durationMinutes: item.durationMinutes,
                                   targetDayNumber: item.academicDayNumber,
                                   reason: '',
@@ -640,6 +642,7 @@ export function TimetableCalendarPage({
                   </form>
                 </Card>
 
+              {rolePrefix !== 'admin' && (
                 <Card title={`Add Custom Activity to Day ${selectedDay}`}>
                   <form
                     className="form-grid"
@@ -653,13 +656,11 @@ export function TimetableCalendarPage({
                         type="time"
                         value={addForm.startTime}
                         onChange={(e) => setAddForm({ ...addForm, startTime: e.target.value })}
-                        required
                       />
                       <input
                         type="time"
                         value={addForm.endTime}
                         onChange={(e) => setAddForm({ ...addForm, endTime: e.target.value })}
-                        required
                       />
                       <select
                         value={addForm.itemType}
@@ -693,6 +694,7 @@ export function TimetableCalendarPage({
                     </button>
                   </form>
                 </Card>
+              )}
               </div>
             </>
           )}
@@ -1085,20 +1087,31 @@ export function TimetableCalendarPage({
             </div>
             <div className="filter-group">
               <div className="form-field">
-                <label>Start</label>
+                <label>Start (optional)</label>
                 <input
                   type="time"
                   value={editItem.startTime}
                   onChange={(e) => setEditItem({ ...editItem, startTime: e.target.value })}
-                  required
                 />
               </div>
               <div className="form-field">
-                <label>End</label>
+                <label>End (optional)</label>
                 <input
                   type="time"
                   value={editItem.endTime}
                   onChange={(e) => setEditItem({ ...editItem, endTime: e.target.value })}
+                />
+              </div>
+              <div className="form-field">
+                <label>Duration (min)</label>
+                <input
+                  type="number"
+                  min={5}
+                  max={600}
+                  value={editItem.durationMinutes}
+                  onChange={(e) =>
+                    setEditItem({ ...editItem, durationMinutes: Number(e.target.value) })
+                  }
                   required
                 />
               </div>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { IssuedStudentCredentialDto } from '@nec-elite/shared-types';
 import {
@@ -16,16 +16,18 @@ export function StudentsScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordina
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
   const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
   const [issuedCred, setIssuedCred] = useState<IssuedStudentCredentialDto | null>(null);
 
   const studentsQuery = useQuery({
-    queryKey: ['mobile-students', rolePrefix, page, search],
+    queryKey: ['mobile-students', rolePrefix, page, search, statusFilter],
     queryFn: () =>
       mobileApiClient.listStudents(rolePrefix, {
         page,
         limit: 20,
         search: search || undefined,
+        status: statusFilter || undefined,
       }),
   });
 
@@ -43,6 +45,34 @@ export function StudentsScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordina
     onSuccess: (res) => setIssuedCred(res.data),
   });
 
+  const statusMutation = useMutation({
+    mutationFn: (vars: { id: number; status: 'ACTIVE' | 'INACTIVE' }) =>
+      mobileApiClient.updateStudentStatus(vars.id, vars.status),
+    onSuccess: (_res, vars) => {
+      setApprovalNotice(
+        `Student account ${vars.status === 'ACTIVE' ? 'activated' : 'deactivated (active sessions invalidated)'}. Academic records preserved.`,
+      );
+      void qc.invalidateQueries({ queryKey: ['mobile-students'] });
+    },
+  });
+
+  const confirmStatusToggle = (id: number, fullName: string, nextStatus: 'ACTIVE' | 'INACTIVE') => {
+    Alert.alert(
+      nextStatus === 'ACTIVE' ? 'Activate Student Account' : 'Deactivate Student Account',
+      nextStatus === 'ACTIVE'
+        ? `Restore platform access for ${fullName}?`
+        : `Deactivate ${fullName}? Active sessions will end immediately and login will be blocked while all academic records remain intact.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: nextStatus === 'ACTIVE' ? 'Activate' : 'Deactivate',
+          style: nextStatus === 'ACTIVE' ? 'default' : 'destructive',
+          onPress: () => statusMutation.mutate({ id, status: nextStatus }),
+        },
+      ],
+    );
+  };
+
   return (
     <ScreenScroll
       refreshing={studentsQuery.isRefetching}
@@ -58,6 +88,19 @@ export function StudentsScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordina
             setPage(1);
           }}
         />
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+          {['', 'ACTIVE', 'INACTIVE', 'PENDING_APPROVAL'].map((st) => (
+            <PrimaryButton
+              key={st || 'ALL'}
+              label={st || 'ALL'}
+              variant={statusFilter === st ? 'primary' : 'secondary'}
+              onPress={() => {
+                setStatusFilter(st);
+                setPage(1);
+              }}
+            />
+          ))}
+        </View>
         <PrimaryButton
           label={approvePendingMutation.isPending ? 'Approving...' : 'Approve Pending Students'}
           onPress={() => approvePendingMutation.mutate({})}
@@ -70,11 +113,14 @@ export function StudentsScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordina
 
       {issuedCred && (
         <MobileCard
-          title="Issued Student Login Credentials"
+          title="Student Account Provisioned"
           subtitle={`${issuedCred.fullName} (${issuedCred.rollNumber})`}
         >
           <Text>Email: {issuedCred.email}</Text>
-          <Text style={{ fontWeight: '700' }}>Password: {issuedCred.initialPassword}</Text>
+          <Text style={{ fontSize: 12, color: '#475569' }}>
+            {issuedCred.passwordPolicyNotice ??
+              'Initial password provisioned securely (student must change on first login).'}
+          </Text>
           <PrimaryButton label="Dismiss" variant="secondary" onPress={() => setIssuedCred(null)} />
         </MobileCard>
       )}
@@ -103,11 +149,25 @@ export function StudentsScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordina
                 />
               )}
               {rolePrefix === 'admin' && (
-                <PrimaryButton
-                  label="Reset Password"
-                  variant="secondary"
-                  onPress={() => resetPwdMutation.mutate(s.id)}
-                />
+                <>
+                  <PrimaryButton
+                    label="Reset Password"
+                    variant="secondary"
+                    onPress={() => resetPwdMutation.mutate(s.id)}
+                  />
+                  {s.status === 'ACTIVE' ? (
+                    <PrimaryButton
+                      label="Deactivate"
+                      variant="danger"
+                      onPress={() => confirmStatusToggle(s.id, s.fullName, 'INACTIVE')}
+                    />
+                  ) : (
+                    <PrimaryButton
+                      label="Activate"
+                      onPress={() => confirmStatusToggle(s.id, s.fullName, 'ACTIVE')}
+                    />
+                  )}
+                </>
               )}
             </View>
           </MobileCard>

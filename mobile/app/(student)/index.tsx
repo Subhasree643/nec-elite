@@ -1,4 +1,4 @@
-import { Text, View } from 'react-native';
+import { Linking, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -45,9 +45,11 @@ export default function StudentHomeScreen() {
   });
 
   const currentDay = collegeQuery.data?.data.meta.currentAcademicDay ?? 1;
-  const todayCollege = (collegeQuery.data?.data.items ?? []).filter(
+  const allTodayItems = (collegeQuery.data?.data.items ?? []).filter(
     (i) => i.academicDayNumber === currentDay,
   );
+  const todayCollege = allTodayItems.filter((i) => i.itemType !== 'APTITUDE');
+  const todayAptitude = allTodayItems.find((i) => i.itemType === 'APTITUDE');
   const todayHome = (homeQuery.data?.data.plans ?? []).find(
     (p) => p.academicDayNumber === currentDay,
   );
@@ -132,19 +134,42 @@ export default function StudentHomeScreen() {
         </MobileCard>
 
         <MobileCard
-          title={`Today's In-College Schedule (Day ${currentDay})`}
-          subtitle="9:15 AM – 5:15 PM • Lunch Break 12:50–1:50 PM"
+          title={`Today's Learning Schedule (Day ${currentDay})`}
+          subtitle="Automatically updates at 12:00 AM IST • Flexible durations"
         >
           {todayCollege.length > 0 ? (
             todayCollege.map((i) => (
               <Text key={i.id} style={{ fontSize: 12, color: '#334155' }}>
-                • {i.startTime}–{i.endTime}: {i.title} ({i.status})
+                • {i.startTime && i.endTime ? `${i.startTime}–${i.endTime}` : `${i.durationMinutes}m`}: {i.title} ({i.status})
               </Text>
             ))
           ) : (
-            <Text style={{ color: '#64748b' }}>No In-College slots generated for Day {currentDay}.</Text>
+            <Text style={{ color: '#64748b' }}>No learning modules generated for Day {currentDay}.</Text>
           )}
         </MobileCard>
+
+        {todayAptitude && (
+          <MobileCard
+            title={todayAptitude.title}
+            subtitle="Daily 20-Question Focused Practice"
+          >
+            {todayAptitude.description && (
+              <Text style={{ fontSize: 12, color: '#334155' }}>{todayAptitude.description}</Text>
+            )}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              {todayAptitude.resources.map((r, rIdx) =>
+                r.url && r.linkAvailable ? (
+                  <PrimaryButton
+                    key={rIdx}
+                    label={`${r.title.slice(0, 28)} ↗`}
+                    variant="secondary"
+                    onPress={() => void Linking.openURL(r.url!)}
+                  />
+                ) : null,
+              )}
+            </View>
+          </MobileCard>
+        )}
 
         <MobileCard
           title="Today's Home Study Plan (5–6 Hours)"

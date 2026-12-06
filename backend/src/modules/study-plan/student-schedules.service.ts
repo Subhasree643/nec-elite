@@ -63,13 +63,19 @@ export async function getStudentCollegeSchedule(
      WHERE batch_id = ? AND department_id = ?
        AND (
          approval_status NOT IN ('APPROVED', 'PUBLISHED')
-         OR (? = 0 AND (scheduled_date > CURDATE() OR academic_day_number > ?))
+         OR (? = 0 AND (scheduled_date > ? OR academic_day_number > ?))
        )`,
-    [membership.batchId, membership.departmentId, control.allowFutureTasks ? 1 : 0, control.currentAcademicDay],
+    [
+      membership.batchId,
+      membership.departmentId,
+      control.allowFutureTasks ? 1 : 0,
+      control.todayDateStr,
+      control.currentAcademicDay,
+    ],
   );
   const hiddenFutureDaysCount = Number(hiddenRows[0]?.cnt ?? 0);
 
-  // Condition 1: Must be APPROVED / PUBLISHED; Condition 2: Scheduled calendar date must have arrived (unless allowFutureTasks)
+  // Condition 1: Must be APPROVED / PUBLISHED; Condition 2: Scheduled calendar date in batch timezone must have arrived (unless allowFutureTasks)
   const conditions = [
     'bcsi.batch_id = ?',
     'bcsi.department_id = ?',
@@ -78,7 +84,8 @@ export async function getStudentCollegeSchedule(
   const values: unknown[] = [membership.batchId, membership.departmentId];
 
   if (!control.allowFutureTasks) {
-    conditions.push('bcsi.scheduled_date <= CURDATE()');
+    conditions.push('bcsi.scheduled_date <= ?');
+    values.push(control.todayDateStr);
     conditions.push('bcsi.academic_day_number <= ?');
     values.push(control.currentAcademicDay);
   }
@@ -111,8 +118,8 @@ export async function getStudentCollegeSchedule(
       r.scheduled_date instanceof Date
         ? r.scheduled_date.toISOString().slice(0, 10)
         : String(r.scheduled_date).slice(0, 10),
-    startTime: String(r.start_time).slice(0, 5),
-    endTime: String(r.end_time).slice(0, 5),
+    startTime: r.start_time ? String(r.start_time).slice(0, 5) : null,
+    endTime: r.end_time ? String(r.end_time).slice(0, 5) : null,
     durationMinutes: Number(r.duration_minutes),
     slotOrder: Number(r.slot_order),
     itemType: String(r.item_type),
@@ -184,10 +191,9 @@ export async function toggleCollegeTaskProgress(
       item.scheduled_date instanceof Date
         ? item.scheduled_date.toISOString().slice(0, 10)
         : String(item.scheduled_date).slice(0, 10);
-    const todayStr = new Date().toISOString().slice(0, 10);
     if (
       !control.allowFutureTasks &&
-      (schedStr > todayStr || Number(item.academic_day_number) > control.currentAcademicDay)
+      (schedStr > control.todayDateStr || Number(item.academic_day_number) > control.currentAcademicDay)
     ) {
       throw new ForbiddenError('Future day schedule items are locked until their scheduled date arrives');
     }
@@ -238,7 +244,8 @@ export async function getStudentHomeStudyPlan(
   ];
   const values: unknown[] = [membership.batchId, membership.departmentId];
   if (!control.allowFutureTasks) {
-    conditions.push('scheduled_date <= CURDATE()');
+    conditions.push('scheduled_date <= ?');
+    values.push(control.todayDateStr);
     conditions.push('academic_day_number <= ?');
     values.push(control.currentAcademicDay);
   }
@@ -368,10 +375,9 @@ export async function toggleHomeStudyTaskProgress(
       task.scheduled_date instanceof Date
         ? task.scheduled_date.toISOString().slice(0, 10)
         : String(task.scheduled_date).slice(0, 10);
-    const todayStr = new Date().toISOString().slice(0, 10);
     if (
       !control.allowFutureTasks &&
-      (schedStr > todayStr || Number(task.academic_day_number) > control.currentAcademicDay)
+      (schedStr > control.todayDateStr || Number(task.academic_day_number) > control.currentAcademicDay)
     ) {
       throw new ForbiddenError('Future day home study tasks are locked until their scheduled date arrives');
     }

@@ -14,6 +14,10 @@ import { executeStatement, getPool, queryRows, withTransaction } from '../../db/
 import { RequestUser } from '../../middleware/auth';
 import { UnauthorizedError, ValidationError } from '../../utils/errors';
 import { recordAuditLog } from '../audit/audit.service';
+import {
+  closeStudentSessionOnLogout,
+  recordStudentLoginSessionInTx,
+} from '../activity/login-activity.service';
 import { sendPasswordResetCodeEmail } from './mailer.service';
 
 interface LoginUserRow extends RowDataPacket {
@@ -116,6 +120,13 @@ export async function loginUser(
       details: { email: userRow.email },
       ipAddress,
     });
+    if (userRow.role === 'STUDENT' && userRow.student_id) {
+      await recordStudentLoginSessionInTx(conn, {
+        userId: Number(userRow.id),
+        studentId: Number(userRow.student_id),
+        ipAddress,
+      });
+    }
   });
 
   const user: AuthUser = {
@@ -201,11 +212,20 @@ export async function rotateRefreshToken(rawRefreshToken: string): Promise<AuthT
 export async function revokeRefreshToken(rawRefreshToken?: string | null): Promise<void> {
   if (!rawRefreshToken) return;
   const pool = getPool();
+  const tokenHash = hashToken(rawRefreshToken);
+  const rows = await queryRows<RowDataPacket & { user_id: number }>(
+    pool,
+    'SELECT user_id FROM refresh_tokens WHERE token_hash = ? LIMIT 1',
+    [tokenHash],
+  );
   await executeStatement(
     pool,
     'UPDATE refresh_tokens SET revoked_at = NOW() WHERE token_hash = ? AND revoked_at IS NULL',
-    [hashToken(rawRefreshToken)],
+    [tokenHash],
   );
+  if (rows[0]?.user_id) {
+    await closeStudentSessionOnLogout(Number(rows[0].user_id), 'LOGOUT');
+  }
 }
 
 export async function changeUserPassword(

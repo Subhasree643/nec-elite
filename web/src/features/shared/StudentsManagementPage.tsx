@@ -25,7 +25,11 @@ export function StudentsManagementPage({
   const [sortBy, setSortBy] = useState<'createdAt' | 'rollNumber' | 'fullName'>('createdAt');
   const [sortOrder, setSortOrder] = useState<'ASC' | 'DESC'>('DESC');
 
-  const [deactivateTargetId, setDeactivateTargetId] = useState<number | null>(null);
+  const [statusTarget, setStatusTarget] = useState<{
+    id: number;
+    fullName: string;
+    nextStatus: 'ACTIVE' | 'INACTIVE';
+  } | null>(null);
   const [issuedCred, setIssuedCred] = useState<IssuedStudentCredentialDto | null>(null);
   const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
 
@@ -60,6 +64,18 @@ export function StudentsManagementPage({
   const resetPwdMutation = useMutation({
     mutationFn: (studentId: number) => apiClient.resetStudentPassword(studentId),
     onSuccess: (res) => setIssuedCred(res.data),
+  });
+
+  const statusMutation = useMutation({
+    mutationFn: (vars: { id: number; status: 'ACTIVE' | 'INACTIVE' }) =>
+      apiClient.updateStudentStatus(vars.id, vars.status),
+    onSuccess: (_res, vars) => {
+      setStatusTarget(null);
+      setApprovalNotice(
+        `Student account ${vars.status === 'ACTIVE' ? 'activated' : 'deactivated (active sessions invalidated)'}. Academic records preserved.`,
+      );
+      void qc.invalidateQueries({ queryKey: ['students'] });
+    },
   });
 
   return (
@@ -197,13 +213,36 @@ export function StudentsManagementPage({
                         >
                           Reset Password
                         </button>
-                        <button
-                          type="button"
-                          className="btn-secondary btn-sm"
-                          onClick={() => setDeactivateTargetId(s.id)}
-                        >
-                          Deactivate
-                        </button>
+                        {s.status === 'ACTIVE' ? (
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm"
+                            style={{ color: '#b91c1c', borderColor: '#fca5a5' }}
+                            onClick={() =>
+                              setStatusTarget({
+                                id: s.id,
+                                fullName: s.fullName,
+                                nextStatus: 'INACTIVE',
+                              })
+                            }
+                          >
+                            Deactivate
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn-primary btn-sm"
+                            onClick={() =>
+                              setStatusTarget({
+                                id: s.id,
+                                fullName: s.fullName,
+                                nextStatus: 'ACTIVE',
+                              })
+                            }
+                          >
+                            Activate
+                          </button>
+                        )}
                       </>
                     )}
                   </td>
@@ -216,17 +255,22 @@ export function StudentsManagementPage({
       </StateView>
 
       <ConfirmDialog
-        open={deactivateTargetId !== null}
-        title="Deactivate Student"
-        message="This soft-deletes the student account while preserving historical contest and submission records."
-        confirmLabel="Deactivate"
-        onCancel={() => setDeactivateTargetId(null)}
+        open={statusTarget !== null}
+        title={
+          statusTarget?.nextStatus === 'ACTIVE'
+            ? 'Activate Student Account'
+            : 'Deactivate Student Account'
+        }
+        message={
+          statusTarget?.nextStatus === 'ACTIVE'
+            ? `Restore login and platform access for ${statusTarget.fullName} while keeping all historical records intact?`
+            : `Deactivate ${statusTarget?.fullName ?? 'this student'}? Active login sessions will be terminated and login blocked immediately while all academic records, results, and progress remain preserved.`
+        }
+        confirmLabel={statusTarget?.nextStatus === 'ACTIVE' ? 'Activate' : 'Deactivate'}
+        onCancel={() => setStatusTarget(null)}
         onConfirm={() => {
-          if (deactivateTargetId) {
-            void apiClient.deactivateStudent(deactivateTargetId).then(() => {
-              setDeactivateTargetId(null);
-              void qc.invalidateQueries({ queryKey: ['students'] });
-            });
+          if (statusTarget) {
+            statusMutation.mutate({ id: statusTarget.id, status: statusTarget.nextStatus });
           }
         }}
       />
@@ -234,9 +278,10 @@ export function StudentsManagementPage({
       {issuedCred && (
         <div className="modal-backdrop">
           <div className="modal-card form-grid">
-            <h3 style={{ margin: 0 }}>Student Login Credentials</h3>
+            <h3 style={{ margin: 0 }}>Student Account Provisioned</h3>
             <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 13 }}>
-              Share these one-time credentials securely with the student.
+              {issuedCred.passwordPolicyNotice ??
+                'Default credential provisioned securely (hashed at rest; student must change password on first login).'}
             </p>
             <div>
               <strong>Name:</strong> {issuedCred.fullName} (<code>{issuedCred.rollNumber}</code>)
@@ -244,20 +289,17 @@ export function StudentsManagementPage({
             <div>
               <strong>Login Email:</strong> <code>{issuedCred.email}</code>
             </div>
-            <div>
-              <strong>Password:</strong> <code>{issuedCred.initialPassword}</code>
-            </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button
                 type="button"
                 className="btn-secondary"
                 onClick={() => {
                   void navigator.clipboard?.writeText(
-                    `Email: ${issuedCred.email}\nPassword: ${issuedCred.initialPassword}`,
+                    `Student ID: ${issuedCred.rollNumber}\nEmail: ${issuedCred.email}`,
                   );
                 }}
               >
-                Copy Credentials
+                Copy Email &amp; ID
               </button>
               <button type="button" className="btn-primary" onClick={() => setIssuedCred(null)}>
                 Done

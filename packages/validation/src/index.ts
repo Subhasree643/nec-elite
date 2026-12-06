@@ -72,6 +72,26 @@ export const createDepartmentSchema = z.object({
   name: z.string().trim().min(2).max(120),
 });
 
+export const updateDepartmentSchema = z.object({
+  code: z.string().trim().min(2).max(16).toUpperCase().optional(),
+  emailCode: z.string().trim().max(32).optional().nullable(),
+  name: z.string().trim().min(2).max(120).optional(),
+});
+
+export const updateAccountStatusSchema = z.object({
+  status: z.enum([USER_STATUS.ACTIVE, USER_STATUS.INACTIVE]),
+  reason: z.string().trim().max(255).optional(),
+});
+
+export const notificationSettingsSchema = z.object({
+  dailyNotificationTime: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Time must be in 24-hour HH:MM format (e.g. 00:00 or 07:00)'),
+  timezone: z.string().trim().min(3).max(64).optional(),
+  batchId: z.number().int().positive().optional(),
+});
+
 export const createBatchSchema = z
   .object({
     departmentId: z.number().int().positive().optional(),
@@ -80,6 +100,14 @@ export const createBatchSchema = z
     academicYear: z.string().trim().min(4).max(20),
     startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    timezone: z.string().trim().min(3).max(64).optional().default('Asia/Kolkata'),
+    dailyNotificationTime: z
+      .string()
+      .trim()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+      .optional()
+      .default('00:00'),
+    includeSaturdays: z.boolean().optional().default(true),
     status: z
       .enum([
         BATCH_STATUS.PLANNED,
@@ -108,6 +136,15 @@ export const updateBatchSchema = z.object({
     ])
     .optional(),
   endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  timezone: z.string().trim().min(3).max(64).optional(),
+  dailyNotificationTime: z
+    .string()
+    .trim()
+    .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+    .optional(),
+  includeSaturdays: z.boolean().optional(),
+  holidayDates: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).optional(),
+  workingDates: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).optional(),
   currentAcademicDay: z.number().int().min(1).max(365).optional(),
   allowFutureTasks: z.boolean().optional(),
   departmentIds: z.array(z.number().int().positive()).min(1).optional(),
@@ -324,8 +361,8 @@ export const sendNotificationSchema = z.object({
 export const editCollegeScheduleItemSchema = z.object({
   title: z.string().trim().min(2).max(220).optional(),
   description: z.string().trim().max(4000).nullable().optional(),
-  startTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-  endTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
   durationMinutes: z.number().int().min(5).max(480).optional(),
   slotOrder: z.number().int().min(1).max(30).optional(),
   itemType: z
@@ -359,8 +396,8 @@ export const editCollegeScheduleItemSchema = z.object({
 export const addCollegeScheduleItemSchema = z.object({
   departmentId: z.number().int().positive(),
   academicDayNumber: z.number().int().positive(),
-  startTime: z.string().regex(/^\d{2}:\d{2}$/),
-  endTime: z.string().regex(/^\d{2}:\d{2}$/),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
   durationMinutes: z.number().int().min(5).max(480),
   itemType: z.enum([
     'ONLINE_COURSE',
@@ -416,4 +453,49 @@ export const batchScheduleApprovalSchema = z.object({
   reason: z.string().trim().max(300).optional(),
   approveContestsToo: z.boolean().optional().default(true),
   activatePendingStudentsToo: z.boolean().optional().default(true),
+});
+
+export const studentHeartbeatSchema = z.object({
+  pagePath: z.string().trim().min(1).max(140).default('/'),
+  eventType: z.string().trim().min(2).max(48).default('HEARTBEAT'),
+  details: z.string().trim().max(255).nullable().optional(),
+  isClosing: z.boolean().optional().default(false),
+});
+
+export const proctoringStartSchema = z
+  .object({
+    assessmentId: z.number().int().positive().nullable().optional(),
+    contestId: z.number().int().positive().nullable().optional(),
+    consentAccepted: z.boolean(),
+    cameraStatus: z
+      .enum(['NOT_STARTED', 'ACTIVE', 'DENIED', 'DISCONNECTED', 'FAILED'])
+      .default('NOT_STARTED'),
+  })
+  .refine((v) => Boolean(v.assessmentId) || Boolean(v.contestId), {
+    message: 'Either assessmentId or contestId is required',
+  });
+
+export const proctoringEventSchema = z.object({
+  eventType: z.enum([
+    'CAMERA_GRANTED',
+    'CAMERA_DENIED',
+    'CAMERA_DISCONNECTED',
+    'TAB_SWITCH',
+    'WINDOW_BLUR',
+    'COPY_ATTEMPT',
+    'PASTE_ATTEMPT',
+    'CUT_ATTEMPT',
+    'CONTEXT_MENU_ATTEMPT',
+    'FULLSCREEN_EXIT',
+    'SESSION_ENDED',
+  ]),
+  cameraStatus: z
+    .enum(['NOT_STARTED', 'ACTIVE', 'DENIED', 'DISCONNECTED', 'FAILED'])
+    .optional(),
+  details: z.string().trim().max(255).nullable().optional(),
+});
+
+export const proctoringSnapshotSchema = z.object({
+  cameraStatus: z.enum(['NOT_STARTED', 'ACTIVE', 'DENIED', 'DISCONNECTED', 'FAILED']),
+  snapshotBase64: z.string().max(220_000).nullable().optional(),
 });

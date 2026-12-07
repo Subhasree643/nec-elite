@@ -20,6 +20,27 @@ export function deriveRollNumberFromEmail(email: string): string {
   return local.replace(/[^A-Za-z0-9_-]/g, '');
 }
 
+/**
+ * Derives a clean normalized fallback display name from the local username part of an email
+ * when the uploaded Excel sheet does not provide a separate student full-name column/value.
+ */
+export function deriveNameFromEmail(email: string): string {
+  const local = (email.trim().split('@')[0] ?? '').trim();
+  if (!local) return 'STUDENT';
+  const cleaned = local
+    .replace(/[._-]+/g, ' ')
+    .replace(/[^A-Za-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length < 2) {
+    return local.slice(0, 60).toUpperCase();
+  }
+  if (/^\d+$/.test(cleaned)) {
+    return `STUDENT ${cleaned}`.slice(0, 60);
+  }
+  return cleaned.toUpperCase().slice(0, 60);
+}
+
 export function formatStudentDisplayName(
   rawName: string,
   deptCode: string,

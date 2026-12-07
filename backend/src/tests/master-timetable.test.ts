@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
@@ -41,6 +42,7 @@ function buildReferenceMasterWorkbookBuffer(): Buffer {
     ['Day', 'Course', 'Topic and activity'],
     ['1', '23CS11C Problem Solving Techniques', 'Greedy: interval scheduling, exchange arguments'],
     ['49', '23AD43C / 23IT35C Computer Networks', 'OSI and TCP/IP, IP addressing, subnetting'],
+    ['53', '23AD43C / 23IT35C Computer Networks', 'Sockets, Wireshark, Packet Tracer labs; quiz'],
     ['Day', 'Course', 'Topic and activity'],
     ['70', '23AD42C Data Exploration and Visualization', 'Visualization principles, chart choice, Matplotlib'],
     ['75', '23AD44C Machine Learning', 'ML types, linear regression, gradient descent'],
@@ -70,7 +72,7 @@ beforeAll(async () => {
   } catch {
     dbAvailable = false;
   }
-});
+}, 30000);
 
 afterAll(async () => {
   await closePool();
@@ -355,8 +357,8 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       const day1Apt = collegeItems.find((i) => i.itemType === 'APTITUDE' && i.academicDayNumber === 1);
       expect(day1Apt).toBeTruthy();
       expect(day1Apt!.title).toContain('Percentages');
-      expect(day1Apt!.description).toContain('Daily Target: 20 Questions');
-      expect(day1Apt!.description).not.toContain('Weeks 1');
+      expect(day1Apt!.description).toContain('Daily Target: 20 Practice Questions');
+      expect(day1Apt!.description).not.toContain('Weeks 3-4');
       expect(day1Apt!.resources.some((r) => Boolean(r.url && r.linkAvailable))).toBe(true);
 
       // Toggle In-College item completion
@@ -412,9 +414,11 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
         expect(plan.some((t) => t.courseCode?.includes('23CS11C'))).toBe(true);
         expect(plan.some((t) => t.courseCode === '23AD43C / 23IT35C')).toBe(true);
         expect(plan.filter((t) => t.courseCode?.includes('23GN04C')).length).toBe(89);
-        const cnTask = plan.find((t) => t.courseCode === '23AD43C / 23IT35C');
-        expect(cnTask?.onlineCourses).toContain('NPTEL: Computer Networks');
-        expect(cnTask?.assessmentDetails).toContain('30-question CN quiz');
+        const cnDay49 = plan.find((t) => t.courseCode === '23AD43C / 23IT35C' && t.academicDayNumber === 49);
+        const cnDay53 = plan.find((t) => t.courseCode === '23AD43C / 23IT35C' && t.academicDayNumber === 53);
+        expect(cnDay49?.onlineCourses).toContain('NPTEL: Computer Networks');
+        expect(cnDay49?.assessmentDetails).toBeNull();
+        expect(cnDay53?.assessmentDetails).toContain('30-question CN quiz');
       }
 
       expect(csePlan.some((t) => t.courseCode?.includes('23CS42C'))).toBe(true);
@@ -993,4 +997,369 @@ describe('Department-Wise Master Timetable Workbook Parser & ACID Allocator', ()
       );
     }
   });
+
+  it('verifies reference Excel workbook, Friday-to-Saturday APS fix, startDate->endDate auto-recalculation, fullscreen 3-exit termination & Admin reset, profile avatar/phone, email-name extraction, analytics/AI practice, and Admin leaderboard', async () => {
+    if (!dbAvailable) {
+      return;
+    }
+    const app = createApp();
+    const pool = getPool();
+    const adminLogin = await request(app).post('/api/v1/auth/login').send({
+      email: env.SEED_ADMIN_EMAIL,
+      password: env.SEED_ADMIN_PASSWORD,
+    });
+    expect(adminLogin.status).toBe(200);
+    const adminToken = adminLogin.body.data.tokens.accessToken as string;
+
+    const [deptRows] = await pool.query(
+      "SELECT id, code FROM departments WHERE code IN ('CSE', 'IT', 'AI&DS') AND deleted_at IS NULL",
+    );
+    const depts = deptRows as Array<{ id: number; code: string }>;
+    const cseDept = depts.find((d) => d.code === 'CSE')!;
+    const suffix = Date.now().toString().slice(-6);
+    const createdBatchIds: number[] = [];
+    const createdImportIds: number[] = [];
+    const createdExcelImportIds: number[] = [];
+    const createdUserEmails: string[] = [];
+
+    try {
+      // 1. Create a Monday-starting batch WITH includeSaturdays = false AND NO explicit endDate
+      const bRes = await request(app)
+        .post('/api/v1/admin/batches')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          departmentIds: depts.map((d) => d.id),
+          name: `REF_APS_${suffix}`,
+          academicYear: '2026-2030',
+          startDate: '2026-11-30', // Monday
+          includeSaturdays: false,
+          timezone: 'Asia/Kolkata',
+        });
+      expect(bRes.status).toBe(201);
+      const batchId = Number(bRes.body.data.id);
+      createdBatchIds.push(batchId);
+
+      // Verify Admin Dashboard enriched metrics return cleanly
+      const dashRes = await request(app)
+        .get('/api/v1/admin/dashboard')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(dashRes.status).toBe(200);
+      expect(dashRes.body.data.studentsActive).toBeTypeOf('number');
+      expect(dashRes.body.data.coordinatorsActive).toBeTypeOf('number');
+      expect(Array.isArray(dashRes.body.data.departmentDistribution)).toBe(true);
+      expect(Array.isArray(dashRes.body.data.batchDistribution)).toBe(true);
+
+      // 2. Test Excel Student Import with Email-Username Fallback Name & Phone
+      const fallbackEmail = `s.ramesh_${suffix}@nec.edu.in`;
+      createdUserEmails.push(fallbackEmail);
+      const stuWb = XLSX.utils.book_new();
+      const stuSheet = XLSX.utils.aoa_to_sheet([
+        ['Email', 'Name', 'Department', 'Phone'],
+        [fallbackEmail, '', 'CSE', '+91 9876543210'],
+      ]);
+      XLSX.utils.book_append_sheet(stuWb, stuSheet, 'Students');
+      const stuBuf = XLSX.write(stuWb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+      const stageRes = await request(app)
+        .post('/api/v1/imports/students/stage')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .attach('file', stuBuf, 'fallback-students.xlsx');
+      expect(stageRes.status).toBe(201);
+      const importBatchId = Number(stageRes.body.data.importBatchId);
+      createdExcelImportIds.push(importBatchId);
+
+      const previewStu = await request(app)
+        .post(`/api/v1/imports/students/${importBatchId}/preview`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          sheetName: 'Students',
+          batchId,
+          departmentId: cseDept.id,
+          columnMapping: {
+            email: 'Email',
+            fullName: 'Name',
+            departmentCode: 'Department',
+            phone: 'Phone',
+          },
+        });
+      expect(previewStu.status).toBe(200);
+      expect(previewStu.body.data.summary.validCount).toBe(1);
+      expect(previewStu.body.data.rows[0].fullName).toContain('S RAMESH');
+
+      const commitStu = await request(app)
+        .post(`/api/v1/imports/students/${importBatchId}/commit`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({});
+      expect(commitStu.status).toBe(200);
+      const importedStudentId = Number(commitStu.body.data.issuedCredentials[0].studentId);
+
+      // Activate imported student
+      await request(app)
+        .post('/api/v1/admin/students/approve-pending')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ studentIds: [importedStudentId] })
+        .expect(200);
+
+      // 3. Upload REAL Reference Excel Workbook (if present in workspace artifacts) else fallback workbook
+      const realWorkbookPath =
+        'C:/Users/Subasree/.gemini/antigravity/brain/bf42fd27-b8cf-4a52-ab35-b903c76a97b1/.user_uploaded/media_1796457516425_79e82cf5.xlsx';
+      const wbBuffer = fs.existsSync(realWorkbookPath)
+        ? fs.readFileSync(realWorkbookPath)
+        : buildReferenceMasterWorkbookBuffer();
+
+      const previewMaster = await request(app)
+        .post('/api/v1/imports/master-timetable/analyze')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .field('batchId', String(batchId))
+        .attach('file', wbBuffer, 'Elite_Squad_Master_Timetable_AIDS_CSE_IT_v2.xlsx');
+      expect(previewMaster.status).toBe(201);
+      expect(previewMaster.body.data.validationErrors).toEqual([]);
+      const masterImportId = Number(previewMaster.body.data.importId);
+      createdImportIds.push(masterImportId);
+
+      const commitMaster = await request(app)
+        .post(`/api/v1/imports/master-timetable/${masterImportId}/commit`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({});
+      expect(commitMaster.status).toBe(200);
+
+      // Publish the batch schedule
+      await request(app)
+        .post(`/api/v1/admin/schedule/${batchId}/approve-publish`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ approveContestsToo: true, activatePendingStudentsToo: true })
+        .expect(200);
+
+      // Verify Saturday Aptitude Assessment was generated even though includeSaturdays = false!
+      const [satAssessRows] = await pool.query(
+        "SELECT id, scheduled_date, status, mcq_question_count FROM assessments WHERE batch_id = ? AND assessment_kind = 'SATURDAY_APTITUDE'",
+        [batchId],
+      );
+      const satAssessments = satAssessRows as Array<{
+        id: number;
+        scheduled_date: Date | string;
+        status: string;
+        mcq_question_count: number;
+      }>;
+      expect(satAssessments.length).toBeGreaterThanOrEqual(1);
+      expect(satAssessments[0]!.status).toBe('PUBLISHED');
+      expect(satAssessments[0]!.mcq_question_count).toBe(30);
+
+      // Verify structured details_json populated on batch_college_schedule_items
+      const [detailCheckRows] = await pool.query(
+        'SELECT details_json FROM batch_college_schedule_items WHERE batch_id = ? LIMIT 1',
+        [batchId],
+      );
+      expect((detailCheckRows as Array<{ details_json: unknown }>)[0]?.details_json).toBeTruthy();
+
+      // 4. Verify Batch startDate edit automatically recalculates endDate & logs change history
+      const beforeEditBatch = await request(app)
+        .get(`/api/v1/admin/schedule/${batchId}`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      const origEndDate = beforeEditBatch.body.data.batch.endDate as string;
+      const origVer = Number(beforeEditBatch.body.data.batch.version);
+
+      const shiftedBatchRes = await request(app)
+        .patch(`/api/v1/admin/batches/${batchId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ startDate: '2026-12-07', version: origVer });
+      expect(shiftedBatchRes.status).toBe(200);
+      expect(shiftedBatchRes.body.data.endDate).not.toBe(origEndDate);
+
+      const afterEditSched = await request(app)
+        .get(`/api/v1/admin/schedule/${batchId}`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      const historyActions = (
+        afterEditSched.body.data.changeHistory as Array<{ actionType: string }>
+      ).map((h) => h.actionType);
+      expect(historyActions).toContain('BATCH_CALENDAR_RECALCULATED');
+
+      // 5. Verify Student Profile Picture Upload/Replace/Remove & Phone Update
+      const stuLogin = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ email: fallbackEmail, password: 'nec@123' });
+      expect(stuLogin.status).toBe(200);
+      expect(stuLogin.body.data.user.phone).toBe('+91 9876543210');
+      const stuToken = stuLogin.body.data.tokens.accessToken as string;
+
+      const tinyPng =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+      const profPatch = await request(app)
+        .patch('/api/v1/auth/profile')
+        .set('Authorization', `Bearer ${stuToken}`)
+        .send({ phone: '+91 9998887776', avatarData: tinyPng });
+      expect(profPatch.status).toBe(200);
+      expect(profPatch.body.data.avatarData).toBe(tinyPng);
+      expect(profPatch.body.data.phone).toBe('+91 9998887776');
+
+      const profRemoveAvatar = await request(app)
+        .delete('/api/v1/auth/profile/avatar')
+        .set('Authorization', `Bearer ${stuToken}`);
+      expect(profRemoveAvatar.status).toBe(200);
+      expect(profRemoveAvatar.body.data.avatarData).toBeNull();
+
+      // 6. Verify Fullscreen 3-Exit Permanent Termination + Admin Reset on a Course Assessment
+      const [courseAssessRows] = await pool.query(
+        "SELECT id FROM assessments WHERE batch_id = ? AND assessment_kind = 'COURSE_ASSESSMENT' LIMIT 1",
+        [batchId],
+      );
+      let testAssessId = (courseAssessRows as Array<{ id: number }>)[0]?.id;
+      if (!testAssessId) {
+        testAssessId = satAssessments[0]!.id;
+      }
+
+      const startProc = await request(app)
+        .post('/api/v1/student/proctoring/session/start')
+        .set('Authorization', `Bearer ${stuToken}`)
+        .send({ assessmentId: testAssessId, consentAccepted: true, cameraStatus: 'ACTIVE' });
+      expect(startProc.status).toBe(201);
+      const procSid = Number(startProc.body.data.sessionId);
+
+      const exit1 = await request(app)
+        .post(`/api/v1/student/proctoring/session/${procSid}/event`)
+        .set('Authorization', `Bearer ${stuToken}`)
+        .send({ eventType: 'FULLSCREEN_EXIT' });
+      expect(exit1.status).toBe(200);
+      expect(exit1.body.data.fullscreenExitCount).toBe(1);
+      expect(exit1.body.data.isTerminated).toBe(false);
+
+      const exit2 = await request(app)
+        .post(`/api/v1/student/proctoring/session/${procSid}/event`)
+        .set('Authorization', `Bearer ${stuToken}`)
+        .send({ eventType: 'FULLSCREEN_EXIT' });
+      expect(exit2.status).toBe(200);
+      expect(exit2.body.data.fullscreenExitCount).toBe(2);
+      expect(exit2.body.data.isTerminated).toBe(false);
+
+      const exit3 = await request(app)
+        .post(`/api/v1/student/proctoring/session/${procSid}/event`)
+        .set('Authorization', `Bearer ${stuToken}`)
+        .send({ eventType: 'FULLSCREEN_EXIT' });
+      expect(exit3.status).toBe(200);
+      expect(exit3.body.data.fullscreenExitCount).toBe(3);
+      expect(exit3.body.data.isTerminated).toBe(true);
+
+      // Re-starting or submitting blocked assessment returns 403 Forbidden
+      const blockedStart = await request(app)
+        .post('/api/v1/student/proctoring/session/start')
+        .set('Authorization', `Bearer ${stuToken}`)
+        .send({ assessmentId: testAssessId, consentAccepted: true, cameraStatus: 'ACTIVE' });
+      expect(blockedStart.status).toBe(403);
+
+      // Admin resets blocked attempt cleanly
+      const resetRes = await request(app)
+        .post(`/api/v1/admin/assessments/${testAssessId}/students/${importedStudentId}/reset-attempt`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ reason: 'Approved technical retry after invigilation check' });
+      expect(resetRes.status).toBe(200);
+      expect(resetRes.body.data.reset).toBe(true);
+
+      // Student can start proctoring again after Admin reset
+      const restartProc = await request(app)
+        .post('/api/v1/student/proctoring/session/start')
+        .set('Authorization', `Bearer ${stuToken}`)
+        .send({ assessmentId: testAssessId, consentAccepted: true, cameraStatus: 'ACTIVE' });
+      expect(restartProc.status).toBe(201);
+
+      // 7. Verify Student Analytics + AI Practice + Admin Leaderboard + Notification Delivery Log
+      const stuAnalyticsRes = await request(app)
+        .get('/api/v1/student/analytics/topics')
+        .set('Authorization', `Bearer ${stuToken}`);
+      expect(stuAnalyticsRes.status).toBe(200);
+      expect(stuAnalyticsRes.body.data.overview).toBeDefined();
+
+      const stuPracticeRes = await request(app)
+        .get('/api/v1/student/practice/ai')
+        .set('Authorization', `Bearer ${stuToken}`);
+      expect(stuPracticeRes.status).toBe(200);
+      expect(typeof stuPracticeRes.body.data.summary).toBe('string');
+
+      const lbRes = await request(app)
+        .get(`/api/v1/admin/contests/leaderboard?batchId=${batchId}`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(lbRes.status).toBe(200);
+      expect(Array.isArray(lbRes.body.data.entries)).toBe(true);
+
+      const notifHistRes = await request(app)
+        .get('/api/v1/admin/notifications/history')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(notifHistRes.status).toBe(200);
+      expect(Array.isArray(notifHistRes.body.data)).toBe(true);
+    } finally {
+      for (const bid of createdBatchIds) {
+        await pool.query('DELETE FROM proctoring_sessions WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM admin_feedback WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM batch_coordinators WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM student_batch_assignments WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM notifications WHERE batch_id = ?', [bid]);
+        const [cRows] = await pool.query('SELECT id FROM contests WHERE batch_id = ?', [bid]);
+        const cIds = (cRows as Array<{ id: number }>).map((r) => r.id);
+        const [aRows] = await pool.query('SELECT id FROM assessments WHERE batch_id = ?', [bid]);
+        const aIds = (aRows as Array<{ id: number }>).map((r) => r.id);
+        const qIdSet = new Set<number>();
+        if (cIds.length > 0) {
+          const ph = cIds.map(() => '?').join(',');
+          const [cqRows] = await pool.query(
+            `SELECT question_id FROM contest_questions WHERE contest_id IN (${ph})`,
+            cIds,
+          );
+          for (const q of cqRows as Array<{ question_id: number }>) qIdSet.add(Number(q.question_id));
+          await pool.query(`DELETE FROM submissions WHERE contest_id IN (${ph})`, cIds);
+          await pool.query(`DELETE FROM contest_mcq_submissions WHERE contest_id IN (${ph})`, cIds);
+        }
+        if (aIds.length > 0) {
+          const ph = aIds.map(() => '?').join(',');
+          const [aqRows] = await pool.query(
+            `SELECT question_id FROM assessment_coding_questions WHERE assessment_id IN (${ph})`,
+            aIds,
+          );
+          for (const q of aqRows as Array<{ question_id: number }>) qIdSet.add(Number(q.question_id));
+          await pool.query(`DELETE FROM assessment_attempts WHERE assessment_id IN (${ph})`, aIds);
+        }
+        await pool.query('DELETE FROM mcq_questions WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM contests WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM assessments WHERE batch_id = ?', [bid]);
+        const qIds = Array.from(qIdSet);
+        if (qIds.length > 0) {
+          const ph = qIds.map(() => '?').join(',');
+          await pool.query(`DELETE FROM ai_questions WHERE id IN (${ph})`, qIds);
+        }
+        await pool.query('DELETE FROM schedule_item_change_history WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM batch_academic_calendar WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM home_study_plans WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM batch_college_schedule_items WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM curriculum_resources WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM curriculum_day_schedules WHERE batch_id = ?', [bid]);
+        await pool.query('DELETE FROM curriculum_courses WHERE batch_id = ?', [bid]);
+      }
+      for (const iid of createdImportIds) {
+        await pool.query('DELETE FROM master_timetable_imports WHERE id = ?', [iid]);
+      }
+      for (const eid of createdExcelImportIds) {
+        await pool.query('DELETE FROM excel_import_batches WHERE id = ?', [eid]);
+      }
+      for (const email of createdUserEmails) {
+        const [uRows] = await pool.query('SELECT id FROM users WHERE email = ?', [email]);
+        for (const u of uRows as Array<{ id: number }>) {
+          await pool.query(
+            'DELETE sls FROM student_login_sessions sls INNER JOIN students s ON s.id = sls.student_id WHERE s.user_id = ?',
+            [u.id],
+          );
+          await pool.query(
+            'DELETE ps FROM proctoring_sessions ps INNER JOIN students s ON s.id = ps.student_id WHERE s.user_id = ?',
+            [u.id],
+          );
+          await pool.query(
+            'DELETE sba FROM student_batch_assignments sba INNER JOIN students s ON s.id = sba.student_id WHERE s.user_id = ?',
+            [u.id],
+          );
+          await pool.query('DELETE FROM students WHERE user_id = ?', [u.id]);
+          await pool.query('DELETE FROM users WHERE id = ?', [u.id]);
+        }
+      }
+      for (const bid of createdBatchIds) {
+        await pool.query('DELETE FROM batches WHERE id = ?', [bid]);
+      }
+    }
+  }, 120000);
 });

@@ -294,6 +294,25 @@ export function TimetableScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordin
                   {item.description && (
                     <Text style={{ fontSize: 12, color: '#475569' }}>{item.description}</Text>
                   )}
+                  {item.details && (
+                    <View style={{ backgroundColor: '#f8fafc', padding: 8, borderRadius: 6, gap: 3 }}>
+                      {item.details.learningObjectives?.length > 0 && (
+                        <Text style={{ fontSize: 11, color: '#1e3a8a' }}>
+                          Objectives: {item.details.learningObjectives.join(' • ')}
+                        </Text>
+                      )}
+                      {item.details.syllabusContext ? (
+                        <Text style={{ fontSize: 11, color: '#334155' }}>
+                          Syllabus Context: {item.details.syllabusContext}
+                        </Text>
+                      ) : null}
+                      {item.details.expectedOutcome ? (
+                        <Text style={{ fontSize: 11, color: '#047857' }}>
+                          Expected Outcome: {item.details.expectedOutcome}
+                        </Text>
+                      ) : null}
+                    </View>
+                  )}
                   <PrimaryButton
                     label="Edit / Move"
                     variant="secondary"

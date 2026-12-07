@@ -7,6 +7,12 @@ export function ContestsManagementPage() {
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [selectedContestId, setSelectedContestId] = useState<number | null>(null);
+  const [lbFilter, setLbFilter] = useState({
+    contestId: '',
+    batchId: '',
+    departmentId: '',
+    weekNumber: '',
+  });
   const [feedbackForm, setFeedbackForm] = useState({
     targetScope: 'BATCH' as 'INDIVIDUAL' | 'BATCH' | 'DEPARTMENT',
     batchId: '',
@@ -41,6 +47,17 @@ export function ContestsManagementPage() {
   const feedbackHistoryQuery = useQuery({
     queryKey: ['admin-feedback-history'],
     queryFn: () => apiClient.listAdminFeedbackHistory({ page: 1, limit: 10 }),
+  });
+
+  const adminLeaderboardQuery = useQuery({
+    queryKey: ['admin-contest-leaderboard', lbFilter],
+    queryFn: () =>
+      apiClient.getAdminContestLeaderboard({
+        contestId: lbFilter.contestId ? Number(lbFilter.contestId) : undefined,
+        batchId: lbFilter.batchId ? Number(lbFilter.batchId) : undefined,
+        departmentId: lbFilter.departmentId ? Number(lbFilter.departmentId) : undefined,
+        weekNumber: lbFilter.weekNumber ? Number(lbFilter.weekNumber) : undefined,
+      }),
   });
 
   const sendFeedbackMutation = useMutation({
@@ -381,6 +398,131 @@ export function ContestsManagementPage() {
               </div>
             </div>
           )}
+        </Card>
+      </div>
+
+      <div className="form-grid" style={{ marginTop: 18 }}>
+        <Card title="Ranked Weekly Contest Leaderboard & Multi-Week Comparison">
+          <div className="filter-group" style={{ marginBottom: 14 }}>
+            <select
+              value={lbFilter.contestId}
+              onChange={(e) => setLbFilter({ ...lbFilter, contestId: e.target.value })}
+            >
+              <option value="">All Weekly Contests</option>
+              {(adminLeaderboardQuery.data?.data.contests ?? []).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title} ({c.batchName})
+                </option>
+              ))}
+            </select>
+            <select
+              value={lbFilter.batchId}
+              onChange={(e) => setLbFilter({ ...lbFilter, batchId: e.target.value })}
+            >
+              <option value="">All Batches</option>
+              {batchesQuery.data?.data.map((b) => (
+                <option key={b.id} value={b.id}>
+                  Batch {b.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={lbFilter.departmentId}
+              onChange={(e) => setLbFilter({ ...lbFilter, departmentId: e.target.value })}
+            >
+              <option value="">All Departments</option>
+              {deptsQuery.data?.data.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.code}
+                </option>
+              ))}
+            </select>
+            <input
+              type="number"
+              min={1}
+              placeholder="Week #"
+              value={lbFilter.weekNumber}
+              onChange={(e) => setLbFilter({ ...lbFilter, weekNumber: e.target.value })}
+              style={{ width: 95 }}
+            />
+          </div>
+
+          <StateView
+            loading={adminLeaderboardQuery.isLoading}
+            error={adminLeaderboardQuery.error}
+            empty={(adminLeaderboardQuery.data?.data.entries ?? []).length === 0}
+            emptyMessage="No student contest leaderboard records match the current filters."
+          >
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Rank</th>
+                    <th>Contest</th>
+                    <th>Student</th>
+                    <th>Batch / Dept</th>
+                    <th>Coding</th>
+                    <th>MCQ</th>
+                    <th>Total</th>
+                    <th>Solved</th>
+                    <th>Prev Week Δ</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(adminLeaderboardQuery.data?.data.entries ?? []).slice(0, 60).map((entry) => (
+                    <tr key={`${entry.contestId}-${entry.studentId}`}>
+                      <td>
+                        <strong>#{entry.rank}</strong>
+                      </td>
+                      <td>
+                        <div>{entry.contestTitle}</div>
+                        {entry.weekNumber ? (
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            Week {entry.weekNumber}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td>
+                        <code>{entry.rollNumber}</code>
+                        <div style={{ fontSize: 12 }}>{entry.fullName}</div>
+                      </td>
+                      <td>
+                        {entry.batchName} ({entry.departmentCode})
+                      </td>
+                      <td>{entry.codingScore}</td>
+                      <td>{entry.mcqScore}</td>
+                      <td>
+                        <strong>{entry.totalScore}</strong>
+                      </td>
+                      <td>{entry.solvedCount}</td>
+                      <td>
+                        {entry.scoreDeltaFromPreviousWeek === null ? (
+                          <span style={{ color: 'var(--text-muted)' }}>—</span>
+                        ) : (
+                          <span
+                            style={{
+                              color:
+                                entry.scoreDeltaFromPreviousWeek >= 0
+                                  ? 'var(--success)'
+                                  : '#b91c1c',
+                              fontWeight: 600,
+                            }}
+                          >
+                            {entry.scoreDeltaFromPreviousWeek >= 0 ? '+' : ''}
+                            {entry.scoreDeltaFromPreviousWeek}
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        <StatusBadge value={entry.submissionStatus} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </StateView>
         </Card>
       </div>
     </Card>

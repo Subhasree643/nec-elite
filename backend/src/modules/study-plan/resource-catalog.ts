@@ -151,6 +151,8 @@ const VERIFIED_LEETCODE_SLUGS: Record<string, { slug: string; topic?: string; di
   '240': { slug: 'search-a-2d-matrix-ii', topic: 'Binary Search', difficulty: 'MEDIUM' },
   '242': { slug: 'valid-anagram', topic: 'Hashing', difficulty: 'EASY' },
   '262': { slug: 'trips-and-users', topic: 'SQL Analytics', difficulty: 'HARD' },
+  '269': { slug: 'alien-dictionary', topic: 'Graphs Topological Sort', difficulty: 'HARD' },
+  '271': { slug: 'encode-and-decode-strings', topic: 'Strings & Networks', difficulty: 'MEDIUM' },
   '295': { slug: 'find-median-from-data-stream', topic: 'Heaps', difficulty: 'HARD' },
   '297': { slug: 'serialize-and-deserialize-binary-tree', topic: 'Trees', difficulty: 'HARD' },
   '300': { slug: 'longest-increasing-subsequence', topic: 'Dynamic Programming', difficulty: 'MEDIUM' },
@@ -161,6 +163,8 @@ const VERIFIED_LEETCODE_SLUGS: Record<string, { slug: string; topic?: string; di
   '338': { slug: 'counting-bits', topic: 'Bit Manipulation & DP', difficulty: 'EASY' },
   '347': { slug: 'top-k-frequent-elements', topic: 'Heaps & Hashing', difficulty: 'MEDIUM' },
   '355': { slug: 'design-twitter', topic: 'OOP & Design', difficulty: 'MEDIUM' },
+  '359': { slug: 'logger-rate-limiter', topic: 'TCP Rate Limiting', difficulty: 'EASY' },
+  '362': { slug: 'design-hit-counter', topic: 'TCP Flow & Sliding Window', difficulty: 'MEDIUM' },
   '372': { slug: 'super-pow', topic: 'Number Theory', difficulty: 'MEDIUM' },
   '380': { slug: 'insert-delete-getrandom-o1', topic: 'OOP & Hashing', difficulty: 'MEDIUM' },
   '410': { slug: 'split-array-largest-sum', topic: 'Binary Search', difficulty: 'HARD' },
@@ -180,6 +184,7 @@ const VERIFIED_LEETCODE_SLUGS: Record<string, { slug: string; topic?: string; di
   '547': { slug: 'number-of-provinces', topic: 'DSU / Graphs', difficulty: 'MEDIUM' },
   '560': { slug: 'subarray-sum-equals-k', topic: 'Prefix Sum & Hashing', difficulty: 'MEDIUM' },
   '566': { slug: 'reshape-the-matrix', topic: 'Matrices', difficulty: 'EASY' },
+  '569': { slug: 'median-employee-salary', topic: 'SQL Window Functions', difficulty: 'HARD' },
   '570': { slug: 'managers-with-at-least-5-direct-reports', topic: 'SQL', difficulty: 'MEDIUM' },
   '595': { slug: 'big-countries', topic: 'SQL', difficulty: 'EASY' },
   '601': { slug: 'human-traffic-of-stadium', topic: 'SQL', difficulty: 'HARD' },
@@ -279,17 +284,120 @@ function resolveOnlineResourceUrl(rawTitle: string): string | null {
   return null;
 }
 
-export function resolveLeetCodeResource(idToken: string, displayTitle?: string): ParsedResourceItem {
+const CODEFORCES_TOPIC_HINTS: Record<string, string> = {
+  '279B': 'Greedy two pointers interval',
+  '466C': 'Greedy prefix sums',
+  '706B': 'Binary search',
+  '189A': 'Dynamic programming 1D knapsack',
+  '363B': 'Dynamic programming window',
+  '313B': 'Dynamic programming prefix',
+  '455A': 'Dynamic programming',
+  '4A': 'Syntax control flow',
+  '231A': 'Syntax control flow',
+  '71A': 'Strings lists',
+  '266A': 'Classes strings',
+  '118A': 'Classes strings',
+  '160A': 'Templates STL sort greedy',
+  '337A': 'STL arrays',
+  '1A': 'Arrays math',
+  '50A': 'Arrays',
+  '112A': 'Strings comparison',
+  '263A': 'Arrays matrix',
+  '115A': 'Graphs BFS DFS',
+  '580C': 'Graphs trees DFS',
+  '520B': 'Graphs BFS',
+  '977E': 'Graphs DSU cycles',
+  '20C': 'Shortest paths Dijkstra',
+  '25C': 'Shortest paths Floyd-Warshall',
+  '450B': 'Matrix exponentiation eigenvalues',
+  '230B': 'Primes divisibility',
+  '1475A': 'Divisibility primes',
+  '1352C': 'Congruences modular',
+  '546A': 'Modular arithmetic',
+  '486A': 'Counting recurrences',
+};
+
+const CSES_TOPIC_HINTS: Record<string, string> = {
+  '1084': 'Greedy sorting',
+  '1090': 'Greedy intervals',
+  '1630': 'Greedy scheduling',
+  '1619': 'Greedy interval scheduling',
+  '1633': 'Dynamic programming 1D knapsack',
+  '1634': 'Dynamic programming knapsack',
+  '1635': 'Dynamic programming knapsack',
+  '1636': 'Dynamic programming knapsack',
+  '1637': 'Dynamic programming',
+  '1638': 'Dynamic programming',
+  '1158': 'Dynamic programming knapsack',
+  '1145': 'LIS dynamic programming',
+  '1639': 'Edit distance dynamic programming',
+  '1621': 'Arrays hashing collections',
+  '1640': 'Arrays hashing two sum',
+  '1643': 'Arrays subarray',
+  '1130': 'Trees matching',
+  '1131': 'Trees diameter',
+  '1192': 'Graphs BFS DFS',
+  '1675': 'Graphs DSU MST',
+  '1671': 'Shortest paths',
+  '1672': 'Shortest paths',
+  '1195': 'Shortest paths graphs',
+  '1197': 'Graphs shortest paths',
+  '1678': 'Graphs topological cycle',
+  '1682': 'Graphs SCC',
+  '1683': 'Graphs SCC',
+  '1684': 'Graphs SCC',
+  '1694': 'Graphs max-flow',
+  '1695': 'Graphs max-flow',
+  '1696': 'Graphs max-flow',
+  '1646': 'Prefix Fenwick segment tree',
+  '1648': 'Segment tree Fenwick tree',
+  '1753': 'String algorithms',
+  '1732': 'String algorithms',
+  '1722': 'Matrices linear algebra eigenvalues',
+  '1723': 'Matrices linear systems',
+  '1724': 'Matrices graphs',
+  '1095': 'Modular exponentiation recurrences',
+  '1712': 'Modular exponentiation',
+  '1713': 'Divisibility congruences counting',
+  '1082': 'Congruences divisors',
+  '1715': 'Modular inverses counting',
+  '1079': 'Relations counting binomial',
+};
+
+const CODECHEF_TOPIC_HINTS: Record<string, string> = {
+  MAXDIFF: 'Greedy exchange arguments',
+  SUMTRIAN: 'Dynamic programming 2D',
+  FLOW001: 'Syntax basic arithmetic',
+  FLOW007: 'Syntax control flow',
+  FLOW016: 'NumPy gcd arithmetic',
+  SMPAIR: 'Arrays sorting',
+  FCTRL2: 'Core Java BigInteger',
+  GCD2: 'Divisibility gcd Euclid',
+  MULTHREE: 'Congruences modular',
+};
+
+const PREMIUM_LEETCODE_IDS = new Set(['269', '271', '359', '362', '569']);
+
+export function resolveLeetCodeResource(
+  idToken: string,
+  displayTitle?: string,
+  isPremiumFlag = false,
+): ParsedResourceItem {
   const cleanId = idToken.replace(/[^0-9]/g, '');
   const verified = VERIFIED_LEETCODE_SLUGS[cleanId];
+  const isPremium = isPremiumFlag || PREMIUM_LEETCODE_IDS.has(cleanId);
+  const baseTitle =
+    displayTitle ?? `LeetCode ${cleanId}${verified ? `: ${verified.slug.replace(/-/g, ' ')}` : ''}`;
+  const finalTitle =
+    isPremium && !/premium|\(p\)/i.test(baseTitle) ? `${baseTitle} [LeetCode Premium]` : baseTitle;
   return {
     resourceType: 'LEETCODE',
-    title: displayTitle ?? `LeetCode ${cleanId}${verified ? `: ${verified.slug.replace(/-/g, ' ')}` : ''}`,
+    title: finalTitle.slice(0, 255),
     externalId: cleanId || null,
     url: verified ? `https://leetcode.com/problems/${verified.slug}/` : null,
     linkAvailable: Boolean(verified),
     topicHint: verified?.topic ?? null,
-    companyTags: null,
+    companyTags: isPremium ? 'LeetCode Premium' : null,
     difficultyHint: verified?.difficulty ?? 'MIXED',
   };
 }
@@ -363,7 +471,7 @@ export function extractStructuredResources(course: ParsedMasterCourse): ParsedRe
           }
           const numMatch = tok.match(/\b(\d{1,4})\b/);
           if (numMatch) {
-            items.push(resolveLeetCodeResource(numMatch[1]!));
+            items.push(resolveLeetCodeResource(numMatch[1]!, undefined, /\(p\)/i.test(tok)));
             expandedRange = true;
           }
         }
@@ -380,8 +488,8 @@ export function extractStructuredResources(course: ParsedMasterCourse): ParsedRe
             difficultyHint: 'MIXED',
           });
         }
-      } else if (/^codeforces:/i.test(line)) {
-        const body = line.replace(/^codeforces:\s*/i, '');
+      } else if (/^codeforces\s*[:\s]/i.test(line)) {
+        const body = line.replace(/^codeforces\s*:?\s*/i, '');
         const tokens = body
           .split(/[,;]/)
           .map((t) => t.trim())
@@ -392,13 +500,14 @@ export function extractStructuredResources(course: ParsedMasterCourse): ParsedRe
           if (cfMatch) {
             const contestId = cfMatch[1]!;
             const idx = cfMatch[2]!.toUpperCase();
+            const cfId = `${contestId}${idx}`;
             items.push({
               resourceType: 'CODEFORCES',
-              title: `Codeforces ${contestId}${idx}`,
-              externalId: `${contestId}${idx}`,
+              title: `Codeforces ${cfId}`,
+              externalId: cfId,
               url: `https://codeforces.com/problemset/problem/${contestId}/${idx}`,
               linkAvailable: true,
-              topicHint: course.courseName,
+              topicHint: CODEFORCES_TOPIC_HINTS[cfId] ?? course.courseName,
               companyTags: null,
               difficultyHint: 'MEDIUM',
             });
@@ -417,8 +526,8 @@ export function extractStructuredResources(course: ParsedMasterCourse): ParsedRe
             difficultyHint: 'MEDIUM',
           });
         }
-      } else if (/^cses:/i.test(line)) {
-        const body = line.replace(/^cses:\s*/i, '');
+      } else if (/^cses\s*[:\s]/i.test(line)) {
+        const body = line.replace(/^cses\s*:?\s*/i, '');
         const tokens = body
           .split(/[,;\s]+/)
           .map((t) => t.trim())
@@ -431,13 +540,14 @@ export function extractStructuredResources(course: ParsedMasterCourse): ParsedRe
             const end = Number(rangeMatch[2]);
             if (end >= start && end - start <= 25) {
               for (let id = start; id <= end; id++) {
+                const sid = String(id);
                 items.push({
                   resourceType: 'CSES',
-                  title: `CSES ${id}`,
-                  externalId: String(id),
-                  url: `https://cses.fi/problemset/task/${id}`,
+                  title: `CSES ${sid}`,
+                  externalId: sid,
+                  url: `https://cses.fi/problemset/task/${sid}`,
                   linkAvailable: true,
-                  topicHint: course.courseName,
+                  topicHint: CSES_TOPIC_HINTS[sid] ?? course.courseName,
                   companyTags: null,
                   difficultyHint: 'MEDIUM',
                 });
@@ -448,13 +558,14 @@ export function extractStructuredResources(course: ParsedMasterCourse): ParsedRe
           }
           const idMatch = tok.match(/^(\d{4})$/);
           if (idMatch) {
+            const sid = idMatch[1]!;
             items.push({
               resourceType: 'CSES',
-              title: `CSES ${idMatch[1]}`,
-              externalId: idMatch[1]!,
-              url: `https://cses.fi/problemset/task/${idMatch[1]}`,
+              title: `CSES ${sid}`,
+              externalId: sid,
+              url: `https://cses.fi/problemset/task/${sid}`,
               linkAvailable: true,
-              topicHint: course.courseName,
+              topicHint: CSES_TOPIC_HINTS[sid] ?? course.courseName,
               companyTags: null,
               difficultyHint: 'MEDIUM',
             });
@@ -473,8 +584,8 @@ export function extractStructuredResources(course: ParsedMasterCourse): ParsedRe
             difficultyHint: 'MEDIUM',
           });
         }
-      } else if (/^codechef:/i.test(line)) {
-        const body = line.replace(/^codechef:\s*/i, '');
+      } else if (/^codechef\s*[:\s]/i.test(line)) {
+        const body = line.replace(/^codechef\s*:?\s*/i, '');
         const tokens = body
           .split(/[,;]/)
           .map((t) => t.trim())
@@ -490,7 +601,7 @@ export function extractStructuredResources(course: ParsedMasterCourse): ParsedRe
               externalId: code,
               url: `https://www.codechef.com/problems/${code}`,
               linkAvailable: true,
-              topicHint: course.courseName,
+              topicHint: CODECHEF_TOPIC_HINTS[code] ?? course.courseName,
               companyTags: null,
               difficultyHint: 'MEDIUM',
             });
@@ -510,24 +621,36 @@ export function extractStructuredResources(course: ParsedMasterCourse): ParsedRe
           });
         }
       } else {
-        const url = resolveOnlineResourceUrl(line);
-        const type = /lab|project|simulator|pipeline/i.test(line)
-          ? 'LAB'
-          : /quiz|paper|mcq/i.test(line)
-            ? 'QUIZ'
-            : /hackerrank/i.test(line)
-              ? 'HACKERRANK'
-              : 'OTHER';
-        items.push({
-          resourceType: type,
-          title: line.slice(0, 255),
-          externalId: null,
-          url,
-          linkAvailable: Boolean(url),
-          topicHint: course.courseName,
-          companyTags: null,
-          difficultyHint: 'MIXED',
-        });
+        const subParts = /^(?:labs|drills|quizzes|projects)\s*:/i.test(line)
+          ? line
+              .replace(/^(labs|drills|quizzes|projects)\s*:\s*/i, '')
+              .split(/\s*,\s*|\s*;\s*/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [line];
+        const prefixLabel = line.match(/^(labs|drills|quizzes|projects)\s*:/i)?.[1] ?? '';
+
+        for (const sub of subParts) {
+          const display = prefixLabel ? `${prefixLabel}: ${sub}` : sub;
+          const url = resolveOnlineResourceUrl(display);
+          const type = /lab|project|simulator|pipeline/i.test(display)
+            ? 'LAB'
+            : /quiz|paper|mcq/i.test(display)
+              ? 'QUIZ'
+              : /hackerrank/i.test(display)
+                ? 'HACKERRANK'
+                : 'OTHER';
+          items.push({
+            resourceType: type,
+            title: display.slice(0, 255),
+            externalId: null,
+            url,
+            linkAvailable: Boolean(url),
+            topicHint: sub.slice(0, 140),
+            companyTags: null,
+            difficultyHint: 'MIXED',
+          });
+        }
       }
     }
   }
@@ -542,11 +665,18 @@ export function extractStructuredResources(course: ParsedMasterCourse): ParsedRe
       const lcMatch = line.match(/\bLC\s*(\d{1,4})\b/i);
       const [probPart, companyPart] = line.split(':');
       if (lcMatch) {
-        const resolved = resolveLeetCodeResource(lcMatch[1]!, line.slice(0, 255));
+        const resolved = resolveLeetCodeResource(lcMatch[1]!, line.slice(0, 255), /\(p\)/i.test(line));
+        const companyTag = companyPart ? companyPart.trim() : null;
         items.push({
           ...resolved,
           resourceType: 'COMPANY_PROBLEM',
-          companyTags: companyPart ? companyPart.trim().slice(0, 255) : null,
+          companyTags: resolved.companyTags
+            ? companyTag
+              ? `${companyTag} (${resolved.companyTags})`.slice(0, 255)
+              : resolved.companyTags
+            : companyTag
+              ? companyTag.slice(0, 255)
+              : null,
         });
       } else {
         items.push({
@@ -555,7 +685,7 @@ export function extractStructuredResources(course: ParsedMasterCourse): ParsedRe
           externalId: null,
           url: null,
           linkAvailable: false,
-          topicHint: course.courseName,
+          topicHint: line.slice(0, 120),
           companyTags: companyPart ? companyPart.trim().slice(0, 255) : null,
           difficultyHint: 'MEDIUM',
         });

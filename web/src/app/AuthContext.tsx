@@ -8,6 +8,7 @@ interface AuthContextValue {
   login: (email: string, password: string) => Promise<AuthUser>;
   logout: () => Promise<void>;
   markPasswordChanged: () => void;
+  updateUserProfileState: (nextUser: AuthUser) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -65,8 +66,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser((prev) => (prev ? { ...prev, mustChangePassword: false } : prev));
   };
 
+  const updateUserProfileState = (nextUser: AuthUser) => {
+    setUser(nextUser);
+  };
+
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, markPasswordChanged }}>
+    <AuthContext.Provider
+      value={{ user, loading, login, logout, markPasswordChanged, updateUserProfileState }}
+    >
       {children}
     </AuthContext.Provider>
   );

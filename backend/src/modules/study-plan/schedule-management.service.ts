@@ -284,6 +284,7 @@ export async function getBatchScheduleOverview(
       itemType: String(r.item_type),
       title: String(r.title),
       description: r.description ? String(r.description) : null,
+      details: safeJsonParse(r.details_json, null),
       resources: safeJsonParse(r.resources_json, []),
       topics: safeJsonParse(r.topics_json, []),
       isSystemGenerated: Boolean(r.is_system_generated),

@@ -21,11 +21,19 @@ import {
   generateAutomatedBatchSchedulesInTx,
   type BatchGenerationStats,
 } from './batch-schedule-generator';
+import { buildDailyAptitudeTask } from './aptitude-daily-generator';
+import { extractElectiveCodeFromText } from './electives.service';
 import {
   normalizeDeptToken,
   parseMasterTimetableWorkbook,
   type ParsedMasterWorkbook,
 } from './master-timetable.parser';
+import {
+  distributeCourseResourcesAcrossDays,
+  extractCourseDayRange,
+  extractStructuredResources,
+  parseCourseAssessmentSpec,
+} from './resource-catalog';
 
 interface DepartmentDbRow extends RowDataPacket {
   id: number;
@@ -380,19 +388,22 @@ export async function commitMasterTimetableImport(
     let coursesUpserted = 0;
 
     for (const c of parsed.courses) {
+      const electiveCode = extractElectiveCodeFromText(c.primaryCode ?? c.courseName);
+      const isElectiveFlag = electiveCode !== null || /\(elective\)/i.test(c.courseName) ? 1 : 0;
       await executeStatement(
         conn,
         `INSERT INTO curriculum_courses
           (batch_id, canonical_key, primary_code, course_name, department_scope, days_label, duration_label,
-           is_daily_recurring, daily_start_day, daily_end_day, online_courses, practice_resources,
+           is_daily_recurring, is_elective, daily_start_day, daily_end_day, online_courses, practice_resources,
            company_problems, assessment_details, last_import_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            primary_code = VALUES(primary_code),
            course_name = VALUES(course_name),
            days_label = VALUES(days_label),
            duration_label = VALUES(duration_label),
            is_daily_recurring = VALUES(is_daily_recurring),
+           is_elective = VALUES(is_elective),
            daily_start_day = VALUES(daily_start_day),
            daily_end_day = VALUES(daily_end_day),
            online_courses = VALUES(online_courses),
@@ -409,6 +420,7 @@ export async function commitMasterTimetableImport(
           c.daysLabel,
           c.durationLabel,
           c.isDailyRecurring ? 1 : 0,
+          isElectiveFlag,
           c.dailyStartDay,
           c.dailyEndDay,
           c.onlineCourses,
@@ -590,6 +602,13 @@ export async function commitMasterTimetableImport(
       academicDayNumber: number,
       topicName: string,
       taskTitle: string,
+      dayPayload?: {
+        onlineCourses: string | null;
+        practiceResources: string | null;
+        companyProblems: string | null;
+        assessmentDetails: string | null;
+        durationMinutes?: number;
+      },
     ) => {
       const codeStr = course.codes.length > 0 ? course.codes.join(' / ') : null;
       await executeStatement(
@@ -625,11 +644,11 @@ export async function commitMasterTimetableImport(
           topicName.slice(0, 255),
           taskTitle.slice(0, 200),
           course.durationLabel || null,
-          course.onlineCourses,
-          course.practiceResources,
-          course.companyProblems,
-          course.assessmentDetails,
-          course.durationMinutes,
+          dayPayload ? dayPayload.onlineCourses : course.onlineCourses,
+          dayPayload ? dayPayload.practiceResources : course.practiceResources,
+          dayPayload ? dayPayload.companyProblems : course.companyProblems,
+          dayPayload ? dayPayload.assessmentDetails : null,
+          dayPayload?.durationMinutes ?? course.durationMinutes,
         ],
       );
       allocatedTasksCount++;
@@ -637,13 +656,72 @@ export async function commitMasterTimetableImport(
       allocatedStudentUserIds.add(Number(student.user_id));
     };
 
-    // Allocate day-by-day syllabus entries ONLY to students in applicable departments
+    // Precompute exact 1:1 day-wise resource & assessment distribution per course + department so multi-day courses never duplicate across days
+    const distributedByCourseDept = new Map<
+      string,
+      ReturnType<typeof distributeCourseResourcesAcrossDays>
+    >();
+    const assessmentSpecByCourseKey = new Map<
+      string,
+      ReturnType<typeof parseCourseAssessmentSpec>
+    >();
+    for (const c of parsed.courses) {
+      if (c.isDailyRecurring) continue;
+      assessmentSpecByCourseKey.set(c.canonicalKey, parseCourseAssessmentSpec(c));
+      const allCourseRes = extractStructuredResources(c);
+      for (const deptCode of c.applicableDepartments) {
+        const cDays = parsed.dayRows.filter(
+          (dr) =>
+            dr.resolvedCourseKey === c.canonicalKey &&
+            dr.applicableDepartments.includes(deptCode),
+        );
+        distributedByCourseDept.set(
+          `${c.canonicalKey}::${deptCode}`,
+          distributeCourseResourcesAcrossDays(c, allCourseRes, cDays),
+        );
+      }
+    }
+
+    // Allocate day-by-day syllabus entries ONLY to students in applicable departments with day-scoped resources
     for (const d of parsed.dayRows) {
       const courseId = courseIdByKey.get(d.resolvedCourseKey)!;
       const course = courseMetaByKey.get(d.resolvedCourseKey)!;
+      const assessSpec = assessmentSpecByCourseKey.get(d.resolvedCourseKey);
+      const { endDay } = extractCourseDayRange(course);
+      const assessDay = assessSpec ? assessSpec.academicDayNumber : endDay;
+
       for (const deptCode of d.applicableDepartments) {
         const dept = deptLookup.get(deptCode)!;
         const students = studentsByDeptId.get(Number(dept.id)) ?? [];
+        const bucket = distributedByCourseDept
+          .get(`${course.canonicalKey}::${deptCode}`)
+          ?.get(d.academicDayNumber);
+        const allDayItems = [
+          ...(bucket?.inCollegeResources ?? []),
+          ...(bucket?.homeStudyResources ?? []),
+        ];
+        const onlineLines = allDayItems
+          .filter((r) => r.resourceType === 'ONLINE_COURSE' || r.resourceType === 'BOOK')
+          .map((r) => r.title);
+        const practiceLines = allDayItems
+          .filter((r) =>
+            ['LEETCODE', 'CODEFORCES', 'CSES', 'CODECHEF', 'HACKERRANK', 'LAB', 'QUIZ', 'OTHER'].includes(
+              r.resourceType,
+            ),
+          )
+          .map((r) => r.title);
+        const companyLines = allDayItems
+          .filter((r) => r.resourceType === 'COMPANY_PROBLEM')
+          .map((r) => r.title);
+
+        const dayPayload = {
+          onlineCourses: onlineLines.length > 0 ? onlineLines.join('\n') : null,
+          practiceResources: practiceLines.length > 0 ? practiceLines.join('\n') : null,
+          companyProblems: companyLines.length > 0 ? companyLines.join('\n') : null,
+          assessmentDetails:
+            d.academicDayNumber === assessDay ? course.assessmentDetails : null,
+        };
+
         for (const student of students) {
           await allocateTask(
             student,
@@ -652,25 +730,56 @@ export async function commitMasterTimetableImport(
             d.academicDayNumber,
             d.topicAndActivity,
             `${course.courseName}: ${d.topicAndActivity}`,
+            dayPayload,
           );
           deptTaskCounts.set(deptCode, (deptTaskCounts.get(deptCode) ?? 0) + 1);
         }
       }
     }
 
-    // Allocate daily recurring courses (e.g., 23GN04C Aptitude Excellence across Days 1-89)
+    // Allocate daily recurring courses (e.g., 23GN04C Aptitude Excellence across Days 1-89) with per-day topic granularity
     for (const c of parsed.courses.filter((x) => x.isDailyRecurring && x.dailyStartDay && x.dailyEndDay)) {
       const courseId = courseIdByKey.get(c.canonicalKey)!;
       for (const deptCode of c.applicableDepartments) {
         const dept = deptLookup.get(deptCode)!;
         const students = studentsByDeptId.get(Number(dept.id)) ?? [];
         for (let day = c.dailyStartDay!; day <= c.dailyEndDay!; day++) {
-          const isSaturdayMock = day % 7 === 6;
-          const topic = isSaturdayMock
-            ? `${c.courseName} — Daily Drill + Weekly Saturday Test`
-            : `${c.courseName} — Daily 45-min Practice (Day ${day})`;
+          const weekNum = Math.floor((day - 1) / 6) + 1;
+          const isSaturdayMock = day % 6 === 0;
+          const isMonthlyMock = day % 24 === 0 || day === c.dailyEndDay!;
+          const aptSpec = buildDailyAptitudeTask({
+            academicDayNumber: day,
+            weekNumber: weekNum,
+            practiceRoadmapText: c.practiceResources,
+          });
+          const topic = isMonthlyMock
+            ? `${aptSpec.topicName} — Monthly Aptitude Mock (60 Qs)`
+            : isSaturdayMock
+              ? `${aptSpec.topicName} — Saturday Aptitude Test (30 Qs)`
+              : `${aptSpec.topicName} (${aptSpec.weekRangeLabel})`;
+
+          const dayPayload = {
+            onlineCourses: `Week ${weekNum} Focus: ${aptSpec.subtopicName}`,
+            practiceResources: aptSpec.description,
+            companyProblems: aptSpec.resources.map((r) => r.title).join(' | '),
+            assessmentDetails: isMonthlyMock
+              ? 'Monthly 60-question Mock Test (60 min). Pass: 70%, Target: 85%'
+              : isSaturdayMock
+                ? 'Saturday 30-question Aptitude Test (30 min). Pass: 70%'
+                : null,
+            durationMinutes: c.durationMinutes || 45,
+          };
+
           for (const student of students) {
-            await allocateTask(student, courseId, c, day, topic, topic);
+            await allocateTask(
+              student,
+              courseId,
+              c,
+              day,
+              topic,
+              `${c.courseName}: ${topic}`,
+              dayPayload,
+            );
             deptTaskCounts.set(deptCode, (deptTaskCounts.get(deptCode) ?? 0) + 1);
           }
         }

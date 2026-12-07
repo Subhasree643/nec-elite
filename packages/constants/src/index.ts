@@ -10,7 +10,6 @@ export const USER_STATUS = {
   PENDING_APPROVAL: 'PENDING_APPROVAL',
   ACTIVE: 'ACTIVE',
   INACTIVE: 'INACTIVE',
-  LOCKED: 'LOCKED',
 } as const;
 
 export type UserStatus = (typeof USER_STATUS)[keyof typeof USER_STATUS];

@@ -32,6 +32,45 @@ export function StudentsManagementPage({
   } | null>(null);
   const [issuedCred, setIssuedCred] = useState<IssuedStudentCredentialDto | null>(null);
   const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
+  const [electiveStudent, setElectiveStudent] = useState<{
+    id: number;
+    fullName: string;
+    selectedCodes: string[];
+  } | null>(null);
+
+  const ELECTIVE_CODES = [
+    { code: '23SH01E', label: '23SH01E — Linear Algebra, Logic & Sets (Days 54–57)' },
+    { code: '23SH02E', label: '23SH02E — Linear Structures & Transformations (Days 58–60)' },
+    { code: '23SH03E', label: '23SH03E — Number Theory (Days 61–63)' },
+    { code: '23SH06E', label: '23SH06E — Principles of Discrete Math (Days 64–66)' },
+  ];
+
+  const openElectivesModal = async (studentId: number, fullName: string) => {
+    try {
+      const res = await apiClient.listStudentElectives(rolePrefix, studentId);
+      setElectiveStudent({
+        id: studentId,
+        fullName,
+        selectedCodes: res.data.map((r) => r.courseCode),
+      });
+    } catch {
+      setElectiveStudent({ id: studentId, fullName, selectedCodes: [] });
+    }
+  };
+
+  const saveElectivesMutation = useMutation({
+    mutationFn: () =>
+      apiClient.assignStudentElectives(
+        rolePrefix,
+        electiveStudent!.id,
+        electiveStudent!.selectedCodes,
+      ),
+    onSuccess: () => {
+      setElectiveStudent(null);
+      setApprovalNotice('Student elective registrations updated.');
+      void qc.invalidateQueries({ queryKey: ['students'] });
+    },
+  });
 
   const batchesQuery = useQuery({
     queryKey: ['batches', rolePrefix],
@@ -142,7 +181,6 @@ export function StudentsManagementPage({
             <option value="PENDING_APPROVAL">PENDING APPROVAL</option>
             <option value="ACTIVE">ACTIVE</option>
             <option value="INACTIVE">INACTIVE</option>
-            <option value="LOCKED">LOCKED</option>
           </select>
         </div>
 
@@ -171,6 +209,7 @@ export function StudentsManagementPage({
               <tr>
                 <th>Roll Number</th>
                 <th>Full Name</th>
+                <th>Phone</th>
                 <th>Email</th>
                 <th>Department</th>
                 <th>Batch</th>
@@ -185,9 +224,37 @@ export function StudentsManagementPage({
                     <code>{s.rollNumber}</code>
                   </td>
                   <td>
-                    {s.fullName}{' '}
-                    {s.isTestAccount && <span className="badge badge-warning">TEST ACCOUNT</span>}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      {s.avatarData ? (
+                        <img
+                          src={s.avatarData}
+                          alt={s.fullName}
+                          style={{ width: 26, height: 26, borderRadius: '50%', objectFit: 'cover' }}
+                        />
+                      ) : (
+                        <span
+                          style={{
+                            width: 26,
+                            height: 26,
+                            borderRadius: '50%',
+                            background: 'var(--bg-subtle, #e2e8f0)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: 11,
+                            fontWeight: 700,
+                          }}
+                        >
+                          {s.fullName.slice(0, 1).toUpperCase()}
+                        </span>
+                      )}
+                      <span>
+                        {s.fullName}{' '}
+                        {s.isTestAccount && <span className="badge badge-warning">TEST ACCOUNT</span>}
+                      </span>
+                    </div>
                   </td>
+                  <td>{s.phone || '—'}</td>
                   <td>{s.email}</td>
                   <td>{s.departmentCode}</td>
                   <td>{s.batchName ?? 'Unassigned'}</td>
@@ -204,6 +271,13 @@ export function StudentsManagementPage({
                         Approve &amp; Activate
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => void openElectivesModal(s.id, s.fullName)}
+                    >
+                      Electives
+                    </button>
                     {rolePrefix === 'admin' && (
                       <>
                         <button
@@ -303,6 +377,56 @@ export function StudentsManagementPage({
               </button>
               <button type="button" className="btn-primary" onClick={() => setIssuedCred(null)}>
                 Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {electiveStudent && (
+        <div className="modal-backdrop">
+          <div className="modal-card form-grid">
+            <h3 style={{ margin: 0 }}>Registered Electives — {electiveStudent.fullName}</h3>
+            <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+              Checked electives appear in Days 54–66 schedule and assessments; unchecked electives automatically route the student to Contest Practice.
+            </p>
+            <div className="form-grid" style={{ gap: 8 }}>
+              {ELECTIVE_CODES.map((el) => {
+                const checked = electiveStudent.selectedCodes.includes(el.code);
+                return (
+                  <label key={el.code} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setElectiveStudent((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                selectedCodes: checked
+                                  ? prev.selectedCodes.filter((c) => c !== el.code)
+                                  : [...prev.selectedCodes, el.code],
+                              }
+                            : prev,
+                        )
+                      }
+                    />
+                    <span>{el.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn-secondary" onClick={() => setElectiveStudent(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={saveElectivesMutation.isPending}
+                onClick={() => saveElectivesMutation.mutate()}
+              >
+                {saveElectivesMutation.isPending ? 'Saving...' : 'Save Electives'}
               </button>
             </div>
           </div>

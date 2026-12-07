@@ -34,6 +34,14 @@ export default function AdminContestsScreen() {
     queryFn: () => mobileApiClient.getAdminContestAnalysis(analysisContestId!),
   });
 
+  const leaderboardQuery = useQuery({
+    queryKey: ['mobile-admin-contest-leaderboard', batchIdStr],
+    queryFn: () =>
+      mobileApiClient.getAdminContestLeaderboard({
+        batchId: batchIdStr ? Number(batchIdStr) : undefined,
+      }),
+  });
+
   const reviewContest = useMutation({
     mutationFn: (vars: { id: number; decision: 'APPROVED' | 'REJECTED'; version: number }) =>
       mobileApiClient.approveContest(vars.id, vars.decision, vars.version),
@@ -200,6 +208,29 @@ export default function AdminContestsScreen() {
           onPress={() => sendFeedbackMutation.mutate()}
           disabled={sendFeedbackMutation.isPending || !fbTitle.trim() || !fbMessage.trim()}
         />
+      </MobileCard>
+
+      <MobileCard title="Ranked Weekly Contest Leaderboard">
+        {(leaderboardQuery.data?.data.entries ?? []).length === 0 ? (
+          <Text style={{ fontSize: 12, color: '#64748b' }}>No contest scores recorded yet.</Text>
+        ) : (
+          (leaderboardQuery.data?.data.entries ?? []).slice(0, 25).map((e) => (
+            <View
+              key={`${e.contestId}-${e.studentId}`}
+              style={{ borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 6, gap: 2 }}
+            >
+              <Text style={{ fontWeight: '700', fontSize: 12 }}>
+                #{e.rank} {e.fullName} ({e.rollNumber}) • {e.departmentCode}
+              </Text>
+              <Text style={{ fontSize: 12, color: '#334155' }}>
+                {e.contestTitle} • Total: {e.totalScore} (Code: {e.codingScore}, MCQ: {e.mcqScore})
+                {e.scoreDeltaFromPreviousWeek !== null
+                  ? ` • Prev Δ: ${e.scoreDeltaFromPreviousWeek >= 0 ? '+' : ''}${e.scoreDeltaFromPreviousWeek}`
+                  : ''}
+              </Text>
+            </View>
+          ))
+        )}
       </MobileCard>
     </ScreenScroll>
   );

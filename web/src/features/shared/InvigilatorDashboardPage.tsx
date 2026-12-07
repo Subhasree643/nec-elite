@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Card, StateView, StatusBadge } from '../../components/ui/CommonUi';
 import { apiClient } from '../../services/api';
 
@@ -8,9 +8,32 @@ interface Props {
 }
 
 export function InvigilatorDashboardPage({ rolePrefix }: Props) {
+  const qc = useQueryClient();
   const [batchId, setBatchId] = useState<string>('');
   const [activeOnly, setActiveOnly] = useState<boolean>(false);
   const [selectedSessionId, setSelectedSessionId] = useState<number | null>(null);
+  const [resetMsg, setResetMsg] = useState<string | null>(null);
+
+  const resetMutation = useMutation({
+    mutationFn: async (s: {
+      assessmentId: number | null;
+      contestId: number | null;
+      studentId: number;
+    }) => {
+      const reason = 'Admin authorized attempt unlock after fullscreen termination review';
+      if (s.assessmentId) {
+        return apiClient.resetStudentAssessmentAttempt(s.assessmentId, s.studentId, reason);
+      }
+      if (s.contestId) {
+        return apiClient.resetStudentContestLock(s.contestId, s.studentId, reason);
+      }
+      throw new Error('Missing exam identifier');
+    },
+    onSuccess: () => {
+      setResetMsg('Exam access reset cleanly; student can restart with proctoring logs preserved.');
+      void qc.invalidateQueries({ queryKey: [rolePrefix, 'invigilation-sessions'] });
+    },
+  });
 
   const batchesQuery = useQuery({
     queryKey: [rolePrefix, 'invigilation-batches'],
@@ -71,6 +94,7 @@ export function InvigilatorDashboardPage({ rolePrefix }: Props) {
             </label>
           </div>
         </div>
+        {resetMsg && <div style={{ color: 'var(--success)', fontSize: 13, marginBottom: 8 }}>{resetMsg}</div>}
 
         <StateView
           loading={sessionsQuery.isLoading}
@@ -89,8 +113,9 @@ export function InvigilatorDashboardPage({ rolePrefix }: Props) {
                   <th>Camera</th>
                   <th>Live Preview Frame</th>
                   <th>Tab Switches</th>
+                  <th>Fullscreen Exits</th>
                   <th>Copy/Paste</th>
-                  <th>Flagged</th>
+                  <th>Flagged / Termination</th>
                   <th>Events</th>
                 </tr>
               </thead>
@@ -112,7 +137,7 @@ export function InvigilatorDashboardPage({ rolePrefix }: Props) {
                       </div>
                     </td>
                     <td>
-                      <StatusBadge value={s.examStatus} />
+                      <StatusBadge value={s.isTerminated && !s.resetAt ? 'REJECTED' : s.examStatus} />
                     </td>
                     <td>
                       <StatusBadge value={s.cameraStatus} />
@@ -137,14 +162,23 @@ export function InvigilatorDashboardPage({ rolePrefix }: Props) {
                       )}
                     </td>
                     <td>{s.tabSwitchCount}</td>
+                    <td>
+                      <strong>{s.fullscreenExitCount ?? 0}</strong> / 3
+                    </td>
                     <td>{s.copyPasteCount}</td>
                     <td>
-                      <StatusBadge value={s.flaggedForReview ? 'FLAGGED' : 'CLEAR'} />
+                      <StatusBadge
+                        value={s.isTerminated ? (s.resetAt ? 'APPROVED' : 'REJECTED') : s.flaggedForReview ? 'FLAGGED' : 'CLEAR'}
+                      />
                       <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {s.violationCount} warnings
+                        {s.isTerminated
+                          ? s.resetAt
+                            ? 'Reset by Admin'
+                            : s.terminatedReason ?? 'Terminated & Blocked'
+                          : `${s.violationCount} warnings`}
                       </div>
                     </td>
-                    <td>
+                    <td style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       <button
                         type="button"
                         className="btn-secondary btn-sm"
@@ -154,6 +188,28 @@ export function InvigilatorDashboardPage({ rolePrefix }: Props) {
                       >
                         {selectedSessionId === s.id ? 'Hide Logs' : 'Inspect Events'}
                       </button>
+                      {rolePrefix === 'admin' && s.isTerminated && !s.resetAt && (
+                        <button
+                          type="button"
+                          className="btn-primary btn-sm"
+                          disabled={resetMutation.isPending}
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                `Reset blocked attempt for ${s.rollNumber} (${s.examTitle})?`,
+                              )
+                            ) {
+                              resetMutation.mutate({
+                                assessmentId: s.assessmentId,
+                                contestId: s.contestId,
+                                studentId: s.studentId,
+                              });
+                            }
+                          }}
+                        >
+                          Reset Attempt
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}

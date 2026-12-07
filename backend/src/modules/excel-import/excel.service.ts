@@ -23,10 +23,12 @@ import { buildPaginationMeta, parsePaginationParams } from '../../utils/paginati
 import { recordAuditLog } from '../audit/audit.service';
 import {
   allocateExistingCurriculumToStudentInTx,
+  deriveNameFromEmail,
   deriveRollNumberFromEmail,
   formatStudentDisplayName,
   normalizeDeptToken,
 } from '../students/student-identity';
+import { upsertStudentElectivesInTx } from '../study-plan/electives.service';
 
 interface StagedBatchRow extends RowDataPacket {
   id: number;
@@ -155,6 +157,7 @@ export async function previewExcelImport(
       departmentCode?: string;
       batchLabel?: string;
       phone?: string;
+      electives?: string;
     };
   },
   rawQuery: unknown,
@@ -257,6 +260,7 @@ export async function previewExcelImport(
     fullName: string;
     displayUsername: string;
     phone: string | null;
+    electivesText: string | null;
     rowStatus: ExcelRowStatus;
     errors: string[];
   }> = [];
@@ -282,6 +286,9 @@ export async function previewExcelImport(
       : '';
     const phone = body.columnMapping.phone
       ? normalizeCellValue(raw[body.columnMapping.phone]) || null
+      : null;
+    const electivesText = body.columnMapping.electives
+      ? normalizeCellValue(raw[body.columnMapping.electives]) || null
       : null;
 
     const errors: string[] = [];
@@ -321,10 +328,18 @@ export async function previewExcelImport(
       errors.push('Department is required (select a department or map a Department column)');
     }
 
-    // Do NOT infer student names from email addresses; require actual student name from Excel
-    const effectiveName = rawName;
+    // Use Excel full name when provided; safely extract normalized email username fallback when omitted
+    const effectiveName =
+      rawName && rawName.length >= 2
+        ? rawName
+        : email
+          ? deriveNameFromEmail(email)
+          : '';
     if (!effectiveName || effectiveName.length < 2) {
-      errors.push('Student full name from Excel workbook is required (must be at least 2 characters)');
+      errors.push('Student name or valid email is required to establish student profile name');
+    }
+    if (phone && !/^[0-9+\-\s()]{7,20}$/.test(phone)) {
+      errors.push(`Invalid phone number format "${phone}"`);
     }
 
     const displayUsername = resolvedDept
@@ -364,6 +379,7 @@ export async function previewExcelImport(
       fullName: effectiveName,
       displayUsername,
       phone,
+      electivesText,
       rowStatus,
       errors,
     });
@@ -378,8 +394,8 @@ export async function previewExcelImport(
       await executeStatement(
         conn,
         `INSERT INTO excel_import_rows
-          (import_batch_id, department_id, sheet_row_number, roll_number, email, full_name, department_code, display_username, phone, row_status, errors_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (import_batch_id, department_id, sheet_row_number, roll_number, email, full_name, department_code, display_username, phone, electives_text, row_status, errors_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           importBatchId,
           row.departmentId,
@@ -390,6 +406,7 @@ export async function previewExcelImport(
           row.departmentCode,
           row.displayUsername,
           row.phone,
+          row.electivesText,
           row.rowStatus,
           JSON.stringify(row.errors),
         ],
@@ -551,6 +568,22 @@ export async function commitExcelImport(
         Number(targetDeptId),
         Number(staged.batch_id),
       );
+
+      if (row.electives_text && staged.batch_id) {
+        const codes = String(row.electives_text)
+          .split(/[,;\s]+/)
+          .map((c) => c.trim().toUpperCase())
+          .filter((c) => /^(23SH01E|23SH02E|23SH03E|23SH06E)$/.test(c));
+        if (codes.length > 0) {
+          await upsertStudentElectivesInTx(conn, {
+            batchId: Number(staged.batch_id),
+            studentId,
+            courseCodes: codes,
+            source: 'EXCEL_IMPORT',
+            assignedById: actor.id,
+          });
+        }
+      }
 
       issuedCredentials.push({
         studentId,

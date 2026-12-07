@@ -1,6 +1,8 @@
 import { RowDataPacket } from 'mysql2/promise';
 import type {
+  CollegeScheduleItemDetailsDto,
   CollegeScheduleItemDto,
+  DailyAptitudeQuizDto,
   HomeStudyPlanDto,
   HomeStudyTaskDto,
   ResourceLinkDto,
@@ -9,7 +11,23 @@ import { executeStatement, getPool, queryRows, withTransaction } from '../../db/
 import { RequestUser } from '../../middleware/auth';
 import { ForbiddenError, NotFoundError } from '../../utils/errors';
 import { updateStreakInTx } from '../submissions/submissions.service';
+import { getStudentRegisteredElectiveCodes } from './electives.service';
 import { getStudentRoadmapControl } from './study-plan.service';
+
+function matchesStudentElectiveScope(
+  electiveCourseCode: unknown,
+  registeredCodes: Set<string>,
+): boolean {
+  if (!electiveCourseCode || typeof electiveCourseCode !== 'string' || !electiveCourseCode.trim()) {
+    return true;
+  }
+  const code = electiveCourseCode.trim().toUpperCase();
+  if (code.startsWith('FALLBACK::')) {
+    const target = code.slice('FALLBACK::'.length);
+    return !registeredCodes.has(target);
+  }
+  return registeredCodes.has(code);
+}
 
 function safeParseJson<T>(raw: unknown, fallback: T): T {
   if (raw === null || raw === undefined) return fallback;
@@ -55,6 +73,12 @@ export async function getStudentCollegeSchedule(
       meta: { ...control, hiddenFutureDaysCount: 0 },
     };
   }
+
+  const registeredElectives = await getStudentRegisteredElectiveCodes(
+    pool,
+    membership.batchId,
+    user.studentId,
+  );
 
   const hiddenRows = await queryRows<RowDataPacket & { cnt: number }>(
     pool,
@@ -108,7 +132,9 @@ export async function getStudentCollegeSchedule(
     [user.studentId, ...values],
   );
 
-  let items: CollegeScheduleItemDto[] = rows.map((r) => ({
+  let items: CollegeScheduleItemDto[] = rows
+    .filter((r) => matchesStudentElectiveScope(r.elective_course_code, registeredElectives))
+    .map((r) => ({
     id: Number(r.id),
     batchId: Number(r.batch_id),
     departmentId: Number(r.department_id),
@@ -125,6 +151,7 @@ export async function getStudentCollegeSchedule(
     itemType: String(r.item_type),
     title: String(r.title),
     description: r.description ? String(r.description) : null,
+    details: safeParseJson<CollegeScheduleItemDetailsDto | null>(r.details_json, null),
     resources: safeParseJson<ResourceLinkDto[]>(r.resources_json, []),
     topics: safeParseJson<string[]>(r.topics_json, []),
     isSystemGenerated: Boolean(r.is_system_generated),
@@ -268,6 +295,11 @@ export async function getStudentHomeStudyPlan(
 
   const planIds = planRows.map((p) => Number(p.id));
   const ph = planIds.map(() => '?').join(',');
+  const registeredElectives = await getStudentRegisteredElectiveCodes(
+    pool,
+    membership.batchId,
+    user.studentId,
+  );
   const taskRows = await queryRows<RowDataPacket>(
     pool,
     `SELECT hst.*,
@@ -283,6 +315,9 @@ export async function getStudentHomeStudyPlan(
 
   const tasksByPlanId = new Map<number, HomeStudyTaskDto[]>();
   for (const t of taskRows) {
+    if (!matchesStudentElectiveScope(t.elective_course_code, registeredElectives)) {
+      continue;
+    }
     const pid = Number(t.home_study_plan_id);
     const list = tasksByPlanId.get(pid) ?? [];
     list.push({
@@ -308,19 +343,23 @@ export async function getStudentHomeStudyPlan(
     tasksByPlanId.set(pid, list);
   }
 
-  const plans: HomeStudyPlanDto[] = planRows.map((p) => ({
-    id: Number(p.id),
-    batchId: Number(p.batch_id),
-    departmentId: Number(p.department_id),
-    academicDayNumber: Number(p.academic_day_number),
-    scheduledDate:
-      p.scheduled_date instanceof Date
-        ? p.scheduled_date.toISOString().slice(0, 10)
-        : String(p.scheduled_date).slice(0, 10),
-    totalMinutes: Number(p.total_minutes),
-    syllabusTopics: safeParseJson<string[]>(p.syllabus_topics_json, []),
-    tasks: tasksByPlanId.get(Number(p.id)) ?? [],
-  }));
+    const plans: HomeStudyPlanDto[] = planRows.map((p) => {
+      const scopedTasks = tasksByPlanId.get(Number(p.id)) ?? [];
+      const computedMinutes = scopedTasks.reduce((s, tk) => s + Number(tk.durationMinutes ?? 0), 0);
+      return {
+        id: Number(p.id),
+        batchId: Number(p.batch_id),
+        departmentId: Number(p.department_id),
+        academicDayNumber: Number(p.academic_day_number),
+        scheduledDate:
+          p.scheduled_date instanceof Date
+            ? p.scheduled_date.toISOString().slice(0, 10)
+            : String(p.scheduled_date).slice(0, 10),
+        totalMinutes: scopedTasks.length > 0 ? computedMinutes : Number(p.total_minutes),
+        syllabusTopics: safeParseJson<string[]>(p.syllabus_topics_json, []),
+        tasks: scopedTasks,
+      };
+    });
 
   return { plans, meta: control };
 }
@@ -401,4 +440,155 @@ export async function toggleHomeStudyTaskProgress(
 
     return { homeTaskId, status };
   });
+}
+
+export async function getDailyAptitudeQuiz(
+  user: RequestUser,
+  academicDayNumber: number,
+): Promise<DailyAptitudeQuizDto> {
+  if (!user.studentId) {
+    throw new ForbiddenError('Student profile required');
+  }
+  const pool = getPool();
+  const membership = await getStudentBatchAndDept(user.studentId);
+  if (!membership) {
+    throw new ForbiddenError('Student is not assigned to an active batch');
+  }
+  const control = await getStudentRoadmapControl(pool, user.studentId);
+  if (!control.allowFutureTasks && academicDayNumber > control.currentAcademicDay) {
+    throw new ForbiddenError(`Day ${academicDayNumber} aptitude quiz is locked until that academic day arrives`);
+  }
+
+  const mcqRows = await queryRows<RowDataPacket>(
+    pool,
+    `SELECT m.id, m.difficulty, m.question_text, m.options_json, m.correct_option_index,
+            m.explanation, m.source_reference, m.week_number, m.subtopic_name, t.name AS topic_name
+     FROM mcq_questions m
+     LEFT JOIN topics t ON t.id = m.topic_id
+     WHERE m.batch_id = ? AND m.scope_type = 'DAILY_APTITUDE'
+       AND m.academic_day_number = ? AND m.review_status = 'APPROVED'
+     ORDER BY m.id ASC`,
+    [membership.batchId, academicDayNumber],
+  );
+  if (mcqRows.length === 0) {
+    throw new NotFoundError(`No daily aptitude practice set generated for Day ${academicDayNumber}`);
+  }
+
+  const attemptRows = await queryRows<RowDataPacket>(
+    pool,
+    `SELECT id, answers_json, correct_count, total_questions, score_percent, submitted_at
+     FROM daily_aptitude_attempts
+     WHERE batch_id = ? AND student_id = ? AND academic_day_number = ?
+     LIMIT 1`,
+    [membership.batchId, user.studentId, academicDayNumber],
+  );
+  const att = attemptRows[0];
+  const parsedAnswers = att
+    ? safeParseJson<Record<string, number>>(att.answers_json, {})
+    : {};
+
+  return {
+    academicDayNumber,
+    weekNumber: Number(mcqRows[0]!.week_number ?? 1),
+    topicName: String(mcqRows[0]!.topic_name ?? 'Aptitude Excellence'),
+    subtopicName: String(mcqRows[0]!.subtopic_name ?? mcqRows[0]!.topic_name ?? 'Daily Drill'),
+    mcqs: mcqRows.map((m) => ({
+      id: Number(m.id),
+      difficulty: m.difficulty,
+      questionText: String(m.question_text),
+      options: safeParseJson<string[]>(m.options_json, []),
+      sourceReference: m.source_reference ? String(m.source_reference) : null,
+    })),
+    attempt: att
+      ? {
+          id: Number(att.id),
+          answers: parsedAnswers,
+          correctCount: Number(att.correct_count),
+          totalQuestions: Number(att.total_questions),
+          scorePercent: Number(att.score_percent),
+          submittedAt: new Date(att.submitted_at as Date).toISOString(),
+        }
+      : null,
+    review: att
+      ? mcqRows.map((m) => {
+          const sel = parsedAnswers[String(m.id)] ?? null;
+          const correct = Number(m.correct_option_index);
+          return {
+            mcqId: Number(m.id),
+            questionText: String(m.question_text),
+            selectedOption: sel,
+            correctOptionIndex: correct,
+            isCorrect: sel === correct,
+            explanation: String(m.explanation),
+          };
+        })
+      : undefined,
+  };
+}
+
+export async function submitDailyAptitudeQuiz(
+  user: RequestUser,
+  academicDayNumber: number,
+  answers: Record<string, number>,
+): Promise<DailyAptitudeQuizDto> {
+  if (!user.studentId) {
+    throw new ForbiddenError('Student profile required');
+  }
+  const membership = await getStudentBatchAndDept(user.studentId);
+  if (!membership) {
+    throw new ForbiddenError('Student is not assigned to an active batch');
+  }
+
+  await withTransaction(async (conn) => {
+    const control = await getStudentRoadmapControl(conn, user.studentId!);
+    if (!control.allowFutureTasks && academicDayNumber > control.currentAcademicDay) {
+      throw new ForbiddenError(`Day ${academicDayNumber} aptitude quiz cannot be submitted before its academic day`);
+    }
+
+    const mcqRows = await queryRows<RowDataPacket & { id: number; correct_option_index: number }>(
+      conn,
+      `SELECT id, correct_option_index
+       FROM mcq_questions
+       WHERE batch_id = ? AND scope_type = 'DAILY_APTITUDE'
+         AND academic_day_number = ? AND review_status = 'APPROVED'`,
+      [membership.batchId, academicDayNumber],
+    );
+    if (mcqRows.length === 0) {
+      throw new NotFoundError(`No daily aptitude quiz found for Day ${academicDayNumber}`);
+    }
+
+    let correctCount = 0;
+    for (const m of mcqRows) {
+      if (answers[String(m.id)] === Number(m.correct_option_index)) {
+        correctCount++;
+      }
+    }
+    const scorePercent = Math.round((correctCount / mcqRows.length) * 10000) / 100;
+
+    await executeStatement(
+      conn,
+      `INSERT INTO daily_aptitude_attempts
+        (batch_id, student_id, academic_day_number, answers_json, correct_count, total_questions, score_percent)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         answers_json = VALUES(answers_json),
+         correct_count = VALUES(correct_count),
+         total_questions = VALUES(total_questions),
+         score_percent = VALUES(score_percent),
+         submitted_at = NOW()`,
+      [
+        membership.batchId,
+        user.studentId,
+        academicDayNumber,
+        JSON.stringify(answers),
+        correctCount,
+        mcqRows.length,
+        scorePercent,
+      ],
+    );
+
+    await updateStreakInTx(conn, user.studentId!);
+  });
+
+  return getDailyAptitudeQuiz(user, academicDayNumber);
 }

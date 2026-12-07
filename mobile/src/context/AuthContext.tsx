@@ -8,6 +8,7 @@ interface MobileAuthContextValue {
   login: (email: string, password: string) => Promise<AuthUser>;
   logout: () => Promise<void>;
   markPasswordChanged: () => void;
+  updateUserProfileState: (nextUser: AuthUser) => void;
 }
 
 const MobileAuthContext = createContext<MobileAuthContextValue | null>(null);
@@ -52,8 +53,14 @@ export function MobileAuthProvider({ children }: { children: React.ReactNode }) 
     setUser((prev) => (prev ? { ...prev, mustChangePassword: false } : prev));
   };
 
+  const updateUserProfileState = (nextUser: AuthUser) => {
+    setUser(nextUser);
+  };
+
   return (
-    <MobileAuthContext.Provider value={{ user, loading, login, logout, markPasswordChanged }}>
+    <MobileAuthContext.Provider
+      value={{ user, loading, login, logout, markPasswordChanged, updateUserProfileState }}
+    >
       {children}
     </MobileAuthContext.Provider>
   );

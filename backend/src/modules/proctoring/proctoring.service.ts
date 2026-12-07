@@ -1,11 +1,57 @@
 import { RowDataPacket } from 'mysql2/promise';
 import { ROLES } from '@nec-elite/constants';
 import type { ProctoringEventDto, ProctoringSessionDto } from '@nec-elite/shared-types';
-import { executeStatement, getPool, queryRows, withTransaction } from '../../db/pool';
+import { DbExecutor, executeStatement, getPool, queryRows, withTransaction } from '../../db/pool';
 import { assertBatchScope, RequestUser } from '../../middleware/auth';
 import { ForbiddenError, NotFoundError } from '../../utils/errors';
+import { recordAuditLog } from '../audit/audit.service';
 
 const VIOLATION_FLAG_THRESHOLD = 3;
+export const FULLSCREEN_TERMINATION_THRESHOLD = 3;
+
+export async function assertStudentExamNotBlocked(
+  executor: DbExecutor,
+  studentId: number,
+  target: { assessmentId?: number | null; contestId?: number | null },
+): Promise<void> {
+  if (target.assessmentId) {
+    const blockedAttempt = await queryRows<RowDataPacket & { blocked_reason: string | null }>(
+      executor,
+      `SELECT blocked_reason
+       FROM assessment_attempts
+       WHERE assessment_id = ? AND student_id = ? AND (is_blocked = 1 OR attempt_status = 'TERMINATED_BLOCKED')
+       LIMIT 1`,
+      [target.assessmentId, studentId],
+    );
+    if (blockedAttempt[0]) {
+      throw new ForbiddenError(
+        blockedAttempt[0].blocked_reason
+          ? `Assessment access permanently blocked: ${blockedAttempt[0].blocked_reason}. Contact an Administrator to reset this attempt.`
+          : 'Assessment access permanently blocked due to fullscreen policy violations. Contact an Administrator to reset access.',
+      );
+    }
+  }
+
+  const col = target.assessmentId ? 'assessment_id' : 'contest_id';
+  const targetId = target.assessmentId ?? target.contestId;
+  if (!targetId) return;
+
+  const terminatedRows = await queryRows<RowDataPacket & { terminated_reason: string | null }>(
+    executor,
+    `SELECT terminated_reason
+     FROM proctoring_sessions
+     WHERE student_id = ? AND ${col} = ? AND is_terminated = 1 AND reset_at IS NULL
+     ORDER BY id DESC LIMIT 1`,
+    [studentId, targetId],
+  );
+  if (terminatedRows[0]) {
+    throw new ForbiddenError(
+      terminatedRows[0].terminated_reason
+        ? `Exam attempt permanently terminated & blocked: ${terminatedRows[0].terminated_reason}. Contact an Administrator to reset access.`
+        : 'Exam attempt permanently terminated & blocked due to fullscreen exit policy. Contact an Administrator to reset access.',
+    );
+  }
+}
 
 const EVENT_SEVERITY: Record<string, 'INFO' | 'WARNING' | 'HIGH'> = {
   CAMERA_GRANTED: 'INFO',
@@ -41,22 +87,37 @@ export async function startProctoringSession(
     consentAccepted: boolean;
     cameraStatus: 'NOT_STARTED' | 'ACTIVE' | 'DENIED' | 'DISCONNECTED' | 'FAILED';
   },
-): Promise<{ sessionId: number; flaggedForReview: boolean }> {
+): Promise<{
+  sessionId: number;
+  flaggedForReview: boolean;
+  fullscreenExitCount: number;
+  isTerminated: boolean;
+}> {
   if (!user.studentId) {
     throw new ForbiddenError('Student profile required for proctored sessions');
   }
   const studentId = user.studentId;
 
   return withTransaction(async (conn) => {
+    await assertStudentExamNotBlocked(conn, studentId, {
+      assessmentId: body.assessmentId ?? null,
+      contestId: body.contestId ?? null,
+    });
+
     // Check if an un-ended session already exists for this exam
     const existingRows = await queryRows<
-      RowDataPacket & { id: number; flagged_for_review: number }
+      RowDataPacket & {
+        id: number;
+        flagged_for_review: number;
+        fullscreen_exit_count: number;
+        is_terminated: number;
+      }
     >(
       conn,
-      `SELECT id, flagged_for_review FROM proctoring_sessions
+      `SELECT id, flagged_for_review, fullscreen_exit_count, is_terminated FROM proctoring_sessions
        WHERE student_id = ?
          AND ${body.assessmentId ? 'assessment_id = ?' : 'contest_id = ?'}
-         AND ended_at IS NULL
+         AND ended_at IS NULL AND reset_at IS NULL
        ORDER BY id DESC LIMIT 1 FOR UPDATE`,
       [studentId, body.assessmentId ?? body.contestId],
     );
@@ -70,7 +131,12 @@ export async function startProctoringSession(
          WHERE id = ?`,
         [body.cameraStatus, body.consentAccepted ? 1 : 0, sid],
       );
-      return { sessionId: sid, flaggedForReview: Boolean(existingRows[0].flagged_for_review) };
+      return {
+        sessionId: sid,
+        flaggedForReview: Boolean(existingRows[0].flagged_for_review),
+        fullscreenExitCount: Number(existingRows[0].fullscreen_exit_count ?? 0),
+        isTerminated: Boolean(existingRows[0].is_terminated),
+      };
     }
 
     const res = await executeStatement(
@@ -116,7 +182,12 @@ export async function startProctoringSession(
       );
     }
 
-    return { sessionId, flaggedForReview: false };
+    return {
+      sessionId,
+      flaggedForReview: false,
+      fullscreenExitCount: 0,
+      isTerminated: false,
+    };
   });
 }
 
@@ -132,7 +203,10 @@ export async function recordProctoringEvent(
   violationCount: number;
   tabSwitchCount: number;
   copyPasteCount: number;
+  fullscreenExitCount: number;
   flaggedForReview: boolean;
+  isTerminated: boolean;
+  terminatedReason: string | null;
   warningMessage: string | null;
 }> {
   if (!user.studentId) {
@@ -151,29 +225,73 @@ export async function recordProctoringEvent(
       throw new ForbiddenError('Cannot log events for another student session');
     }
 
+    if (Boolean(session.is_terminated) && !session.reset_at) {
+      return {
+        violationCount: Number(session.violation_count ?? 0),
+        tabSwitchCount: Number(session.tab_switch_count ?? 0),
+        copyPasteCount: Number(session.copy_paste_count ?? 0),
+        fullscreenExitCount: Number(session.fullscreen_exit_count ?? 0),
+        flaggedForReview: true,
+        isTerminated: true,
+        terminatedReason: session.terminated_reason
+          ? String(session.terminated_reason)
+          : 'Exceeded maximum fullscreen exit limit (3/3)',
+        warningMessage:
+          'Attempt permanently terminated after 3 fullscreen exits. Contact an Administrator to reset access.',
+      };
+    }
+
     const isViolation = VIOLATION_EVENTS.has(body.eventType);
-    const isTabEvent = ['TAB_SWITCH', 'WINDOW_BLUR', 'FULLSCREEN_EXIT'].includes(body.eventType);
+    const isTabEvent = ['TAB_SWITCH', 'WINDOW_BLUR'].includes(body.eventType);
+    const isFullscreenExit = body.eventType === 'FULLSCREEN_EXIT';
     const isCopyEvent = ['COPY_ATTEMPT', 'PASTE_ATTEMPT', 'CUT_ATTEMPT', 'CONTEXT_MENU_ATTEMPT'].includes(
       body.eventType,
     );
 
     const nextTab = Number(session.tab_switch_count) + (isTabEvent ? 1 : 0);
     const nextCopy = Number(session.copy_paste_count) + (isCopyEvent ? 1 : 0);
+    const nextFullscreenExits = Number(session.fullscreen_exit_count ?? 0) + (isFullscreenExit ? 1 : 0);
     const nextViolations = Number(session.violation_count) + (isViolation ? 1 : 0);
-    // Do NOT auto-disqualify on a single focus change; flag for invigilator review once threshold is met
-    const nextFlagged = nextViolations >= VIOLATION_FLAG_THRESHOLD ? 1 : Number(session.flagged_for_review);
+    const shouldTerminate = isFullscreenExit && nextFullscreenExits >= FULLSCREEN_TERMINATION_THRESHOLD;
+    const nextFlagged =
+      shouldTerminate || nextViolations >= VIOLATION_FLAG_THRESHOLD
+        ? 1
+        : Number(session.flagged_for_review);
+    const terminatedReason = shouldTerminate
+      ? `Exceeded maximum fullscreen exit limit (${nextFullscreenExits}/${FULLSCREEN_TERMINATION_THRESHOLD})`
+      : null;
 
     await executeStatement(
       conn,
       `UPDATE proctoring_sessions
        SET tab_switch_count = ?,
            copy_paste_count = ?,
+           fullscreen_exit_count = ?,
            violation_count = ?,
            flagged_for_review = ?,
+           is_terminated = CASE WHEN ? = 1 THEN 1 ELSE is_terminated END,
+           terminated_reason = CASE WHEN ? = 1 THEN ? ELSE terminated_reason END,
+           terminated_at = CASE WHEN ? = 1 THEN NOW() ELSE terminated_at END,
+           ended_at = CASE WHEN ? = 1 THEN NOW() ELSE ended_at END,
+           latest_snapshot_base64 = CASE WHEN ? = 1 THEN NULL ELSE latest_snapshot_base64 END,
            camera_status = COALESCE(?, camera_status),
            last_heartbeat_at = NOW()
        WHERE id = ?`,
-      [nextTab, nextCopy, nextViolations, nextFlagged, body.cameraStatus ?? null, sessionId],
+      [
+        nextTab,
+        nextCopy,
+        nextFullscreenExits,
+        nextViolations,
+        nextFlagged,
+        shouldTerminate ? 1 : 0,
+        shouldTerminate ? 1 : 0,
+        terminatedReason,
+        shouldTerminate ? 1 : 0,
+        shouldTerminate ? 1 : 0,
+        shouldTerminate ? 1 : 0,
+        body.cameraStatus ?? null,
+        sessionId,
+      ],
     );
 
     await executeStatement(
@@ -187,13 +305,40 @@ export async function recordProctoringEvent(
         session.assessment_id ?? null,
         session.contest_id ?? null,
         body.eventType,
-        EVENT_SEVERITY[body.eventType] ?? 'INFO',
-        body.details ?? null,
+        shouldTerminate ? 'HIGH' : EVENT_SEVERITY[body.eventType] ?? 'INFO',
+        body.details ??
+          (isFullscreenExit
+            ? `Fullscreen exit #${nextFullscreenExits} of ${FULLSCREEN_TERMINATION_THRESHOLD}`
+            : null),
       ],
     );
 
+    if (shouldTerminate && session.assessment_id) {
+      await executeStatement(
+        conn,
+        `INSERT INTO assessment_attempts
+          (assessment_id, student_id, mcq_answers_json, coding_answers_json, mcq_score, coding_score, total_score, max_score, percent_score, passed, is_blocked, blocked_reason, blocked_at, attempt_status)
+         VALUES (?, ?, '{}', '[]', 0, 0, 0, 100, 0, 0, 1, ?, NOW(), 'TERMINATED_BLOCKED')
+         ON DUPLICATE KEY UPDATE
+           is_blocked = IF(attempt_status = 'SUBMITTED', is_blocked, 1),
+           blocked_reason = IF(attempt_status = 'SUBMITTED', blocked_reason, VALUES(blocked_reason)),
+           blocked_at = IF(attempt_status = 'SUBMITTED', blocked_at, NOW()),
+           attempt_status = IF(attempt_status = 'SUBMITTED', attempt_status, 'TERMINATED_BLOCKED')`,
+        [session.assessment_id, user.studentId, terminatedReason],
+      );
+    }
+
     let warningMessage: string | null = null;
-    if (isTabEvent) {
+    if (isFullscreenExit) {
+      if (shouldTerminate) {
+        warningMessage = `Attempt terminated (${nextFullscreenExits}/3 fullscreen exits). Access to this exam is now permanently blocked until an Administrator resets it.`;
+      } else if (nextFullscreenExits === 2) {
+        warningMessage =
+          'Final Warning (2 of 3 fullscreen exits): Exiting fullscreen one more time will permanently terminate and block your exam.';
+      } else {
+        warningMessage = `Warning (${nextFullscreenExits} of 3): Fullscreen mode exited. Return to fullscreen immediately.`;
+      }
+    } else if (isTabEvent) {
       warningMessage = `Tab/window focus change recorded (${nextTab}). Keep focus inside the exam window.`;
     } else if (isCopyEvent) {
       warningMessage = `Clipboard/context-menu restriction triggered (${nextCopy}). Recorded for invigilator review.`;
@@ -205,7 +350,10 @@ export async function recordProctoringEvent(
       violationCount: nextViolations,
       tabSwitchCount: nextTab,
       copyPasteCount: nextCopy,
+      fullscreenExitCount: nextFullscreenExits,
       flaggedForReview: Boolean(nextFlagged),
+      isTerminated: shouldTerminate,
+      terminatedReason,
       warningMessage,
     };
   });
@@ -360,8 +508,14 @@ export async function listInvigilationSessions(
     latestSnapshotBase64: r.ended_at === null && r.latest_snapshot_base64 ? String(r.latest_snapshot_base64) : null,
     tabSwitchCount: Number(r.tab_switch_count ?? 0),
     copyPasteCount: Number(r.copy_paste_count ?? 0),
+    fullscreenExitCount: Number(r.fullscreen_exit_count ?? 0),
     violationCount: Number(r.violation_count ?? 0),
     flaggedForReview: Boolean(r.flagged_for_review),
+    isTerminated: Boolean(r.is_terminated),
+    terminatedReason: r.terminated_reason ? String(r.terminated_reason) : null,
+    terminatedAt: r.terminated_at ? new Date(r.terminated_at as Date).toISOString() : null,
+    resetAt: r.reset_at ? new Date(r.reset_at as Date).toISOString() : null,
+    resetReason: r.reset_reason ? String(r.reset_reason) : null,
     startedAt: new Date(r.started_at as Date).toISOString(),
     lastHeartbeatAt: new Date(r.last_heartbeat_at as Date).toISOString(),
     endedAt: r.ended_at ? new Date(r.ended_at as Date).toISOString() : null,
@@ -397,4 +551,71 @@ export async function getInvigilationSessionEvents(
     details: e.details ? String(e.details) : null,
     occurredAt: new Date(e.occurred_at as Date).toISOString(),
   }));
+}
+
+export async function resetStudentAssessmentAttempt(
+  actor: RequestUser,
+  assessmentId: number,
+  studentId: number,
+  reason: string,
+  ipAddress: string | null,
+): Promise<{ reset: boolean }> {
+  return withTransaction(async (conn) => {
+    await executeStatement(
+      conn,
+      `UPDATE proctoring_sessions
+       SET reset_by_id = ?, reset_at = NOW(), reset_reason = ?
+       WHERE assessment_id = ? AND student_id = ? AND is_terminated = 1 AND reset_at IS NULL`,
+      [actor.id, reason, assessmentId, studentId],
+    );
+
+    const res = await executeStatement(
+      conn,
+      `DELETE FROM assessment_attempts
+       WHERE assessment_id = ? AND student_id = ? AND (is_blocked = 1 OR attempt_status = 'TERMINATED_BLOCKED')`,
+      [assessmentId, studentId],
+    );
+
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'ASSESSMENT_ATTEMPT_BLOCK_RESET',
+      entityType: 'ASSESSMENT_ATTEMPT',
+      entityId: `${assessmentId}:${studentId}`,
+      details: { assessmentId, studentId, reason, clearedBlockedAttempt: res.affectedRows > 0 },
+      ipAddress,
+    });
+
+    return { reset: true };
+  });
+}
+
+export async function resetStudentContestLock(
+  actor: RequestUser,
+  contestId: number,
+  studentId: number,
+  reason: string,
+  ipAddress: string | null,
+): Promise<{ reset: boolean }> {
+  return withTransaction(async (conn) => {
+    await executeStatement(
+      conn,
+      `UPDATE proctoring_sessions
+       SET reset_by_id = ?, reset_at = NOW(), reset_reason = ?
+       WHERE contest_id = ? AND student_id = ? AND is_terminated = 1 AND reset_at IS NULL`,
+      [actor.id, reason, contestId, studentId],
+    );
+
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'CONTEST_TERMINATION_LOCK_RESET',
+      entityType: 'CONTEST',
+      entityId: `${contestId}:${studentId}`,
+      details: { contestId, studentId, reason },
+      ipAddress,
+    });
+
+    return { reset: true };
+  });
 }

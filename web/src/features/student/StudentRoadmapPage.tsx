@@ -16,6 +16,38 @@ export function StudentRoadmapPage() {
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [search, setSearch] = useState('');
+  const [aptQuizDay, setAptQuizDay] = useState<number | null>(null);
+  const [aptAnswers, setAptAnswers] = useState<Record<string, number>>({});
+
+  const electivesQuery = useQuery({
+    queryKey: ['student-my-electives'],
+    queryFn: () => apiClient.getMyElectives(),
+  });
+
+  const updateElectivesMutation = useMutation({
+    mutationFn: (codes: string[]) => apiClient.updateMyElectives(codes),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['student-my-electives'] });
+      void qc.invalidateQueries({ queryKey: ['student-college-schedule'] });
+      void qc.invalidateQueries({ queryKey: ['student-home-study-plan'] });
+      void qc.invalidateQueries({ queryKey: ['student-study-plan'] });
+      void qc.invalidateQueries({ queryKey: ['student-assessments'] });
+    },
+  });
+
+  const aptQuizQuery = useQuery({
+    queryKey: ['daily-aptitude-quiz', aptQuizDay],
+    enabled: aptQuizDay !== null,
+    queryFn: () => apiClient.getDailyAptitudeQuiz(aptQuizDay!),
+  });
+
+  const submitAptQuizMutation = useMutation({
+    mutationFn: () => apiClient.submitDailyAptitudeQuiz(aptQuizDay!, aptAnswers),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['daily-aptitude-quiz', aptQuizDay] });
+      void qc.invalidateQueries({ queryKey: ['student-dashboard'] });
+    },
+  });
 
   const collegeQuery = useQuery({
     queryKey: ['student-college-schedule', selectedDay, statusFilter],
@@ -183,6 +215,39 @@ export function StudentRoadmapPage() {
         </div>
       </Card>
 
+      {electivesQuery.data?.data && (
+        <Card title="Registered Mathematics Electives (Days 54–66)">
+          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
+            Select your registered elective courses. Unselected elective blocks automatically display Contest Practice instead.
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {electivesQuery.data.data.availableCodes.map((el) => {
+              const registered = electivesQuery.data.data.registrations.some(
+                (r) => r.courseCode === el.code,
+              );
+              return (
+                <button
+                  key={el.code}
+                  type="button"
+                  className={registered ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
+                  disabled={updateElectivesMutation.isPending}
+                  onClick={() => {
+                    const current = electivesQuery.data.data.registrations.map((r) => r.courseCode);
+                    const next = registered
+                      ? current.filter((c) => c !== el.code)
+                      : [...current, el.code];
+                    updateElectivesMutation.mutate(next);
+                  }}
+                >
+                  {registered ? '✓ Registered: ' : '+ Register: '}
+                  {el.code} ({el.daysLabel})
+                </button>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
       {activeTab === 'college' && (
         <Card title="1. Daily Learning Schedule (Workbook-Driven Flexible Durations)">
           <StateView
@@ -230,10 +295,61 @@ export function StudentRoadmapPage() {
                           {item.description}
                         </div>
                       )}
+                      {item.details && (
+                        <details style={{ marginTop: 8, fontSize: 12, color: '#334155' }}>
+                          <summary style={{ cursor: 'pointer', fontWeight: 600, color: '#1d4ed8' }}>
+                            View Full Learning Objectives, Syllabus Context &amp; Expected Outcome
+                          </summary>
+                          <div style={{ marginTop: 8, padding: 10, background: '#f8fafc', borderRadius: 6, border: '1px solid var(--border)' }}>
+                            {item.details.learningObjectives?.length > 0 && (
+                              <div style={{ marginBottom: 6 }}>
+                                <strong>Learning Objectives:</strong>
+                                <ul style={{ margin: '4px 0', paddingLeft: 18 }}>
+                                  {item.details.learningObjectives.map((obj, idx) => (
+                                    <li key={idx}>{obj}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                            {item.details.syllabusContext && (
+                              <div style={{ marginBottom: 6 }}>
+                                <strong>Syllabus Context:</strong> {item.details.syllabusContext}
+                              </div>
+                            )}
+                            {item.details.expectedOutcome && (
+                              <div style={{ marginBottom: 6 }}>
+                                <strong>Expected Outcome:</strong> {item.details.expectedOutcome}
+                              </div>
+                            )}
+                            {item.details.practiceBreakdown?.length > 0 && (
+                              <div>
+                                <strong>Practice Breakdown:</strong>
+                                <ul style={{ margin: '4px 0', paddingLeft: 18 }}>
+                                  {item.details.practiceBreakdown.map((p, idx) => (
+                                    <li key={idx}>{p}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                          </div>
+                        </details>
+                      )}
                       {renderResourceLinks(item.resources)}
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-end' }}>
                       <StatusBadge value={item.status} />
+                      {item.itemType === 'APTITUDE' && (
+                        <button
+                          type="button"
+                          className="btn-primary btn-sm"
+                          onClick={() => {
+                            setAptAnswers({});
+                            setAptQuizDay(item.academicDayNumber);
+                          }}
+                        >
+                          Practice 10 Qs
+                        </button>
+                      )}
                       <button
                         type="button"
                         className={isDone ? 'btn-secondary btn-sm' : 'btn-primary btn-sm'}
@@ -560,6 +676,76 @@ export function StudentRoadmapPage() {
           </div>
         </StateView>
       </Card>
+
+      {aptQuizDay !== null && (
+        <div className="modal-backdrop">
+          <div className="modal-card form-grid" style={{ maxWidth: 680, maxHeight: '90vh', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0 }}>
+                Daily Aptitude Practice (Day {aptQuizDay} — {aptQuizQuery.data?.data.topicName ?? '10 Questions'})
+              </h3>
+              <button type="button" className="btn-secondary btn-sm" onClick={() => setAptQuizDay(null)}>
+                Close
+              </button>
+            </div>
+
+            <StateView loading={aptQuizQuery.isLoading} error={aptQuizQuery.error}>
+              {aptQuizQuery.data?.data && (
+                <div className="form-grid">
+                  {aptQuizQuery.data.data.attempt && (
+                    <div className="card" style={{ background: '#ecfdf5', borderColor: '#a7f3d0', marginBottom: 0 }}>
+                      <strong>Completed:</strong> {aptQuizQuery.data.data.attempt.correctCount} /{' '}
+                      {aptQuizQuery.data.data.attempt.totalQuestions} ({aptQuizQuery.data.data.attempt.scorePercent}%)
+                    </div>
+                  )}
+
+                  {aptQuizQuery.data.data.mcqs.map((m, idx) => {
+                    const rev = aptQuizQuery.data.data.review?.find((r) => r.mcqId === m.id);
+                    return (
+                      <div key={m.id} style={{ padding: 10, border: '1px solid var(--border)', borderRadius: 8 }}>
+                        <div style={{ fontSize: 13, marginBottom: 6 }}>
+                          <strong>Q{idx + 1}:</strong> {m.questionText}
+                        </div>
+                        <div className="form-grid" style={{ gap: 4 }}>
+                          {m.options.map((opt, oIdx) => (
+                            <label key={oIdx} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13 }}>
+                              <input
+                                type="radio"
+                                name={`daily-apt-${m.id}`}
+                                checked={(rev ? rev.selectedOption : aptAnswers[String(m.id)]) === oIdx}
+                                disabled={Boolean(aptQuizQuery.data.data.attempt)}
+                                onChange={() => setAptAnswers((p) => ({ ...p, [String(m.id)]: oIdx }))}
+                              />
+                              <span>{opt}</span>
+                            </label>
+                          ))}
+                        </div>
+                        {rev && (
+                          <div style={{ fontSize: 12, marginTop: 6, color: rev.isCorrect ? '#047857' : '#b91c1c' }}>
+                            {rev.isCorrect ? 'Correct' : `Incorrect (Correct option #${rev.correctOptionIndex + 1})`} —{' '}
+                            {rev.explanation}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {!aptQuizQuery.data.data.attempt && (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={submitAptQuizMutation.isPending}
+                      onClick={() => submitAptQuizMutation.mutate()}
+                    >
+                      {submitAptQuizMutation.isPending ? 'Grading Practice...' : 'Submit Daily Practice'}
+                    </button>
+                  )}
+                </div>
+              )}
+            </StateView>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

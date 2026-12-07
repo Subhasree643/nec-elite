@@ -10,9 +10,11 @@ import { executeStatement, getPool, queryRows, withTransaction } from '../../db/
 import { RequestUser } from '../../middleware/auth';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../utils/errors';
 import { getStudentRoadmapControl } from '../study-plan/study-plan.service';
+import { getStudentRegisteredElectiveCodes } from '../study-plan/electives.service';
 import { dispatchScopedNotification } from '../notifications/notification-dispatcher.service';
 import { executeAgainstJudge0 } from '../submissions/judge0.client';
 import { updateStreakInTx } from '../submissions/submissions.service';
+import { assertStudentExamNotBlocked } from '../proctoring/proctoring.service';
 
 async function getStudentBatchDept(studentId: number) {
   const rows = await queryRows<RowDataPacket & { batch_id: number; department_id: number }>(
@@ -63,6 +65,10 @@ function mapAssessmentRow(r: RowDataPacket): AssessmentSummaryDto {
           maxScore: Number(r.max_score ?? 100),
           percentScore: Number(r.percent_score ?? 0),
           passed: Boolean(r.passed),
+          isBlocked: Boolean(r.is_blocked ?? 0),
+          blockedReason: r.blocked_reason ? String(r.blocked_reason) : null,
+          blockedAt: r.blocked_at ? new Date(r.blocked_at as Date).toISOString() : null,
+          attemptStatus: (r.attempt_status ?? 'SUBMITTED') as 'IN_PROGRESS' | 'SUBMITTED' | 'TERMINATED_BLOCKED',
           submittedAt: new Date(r.submitted_at as Date).toISOString(),
         }
       : null,
@@ -81,23 +87,22 @@ export async function listStudentAssessments(
   if (!membership) return [];
 
   const control = await getStudentRoadmapControl(pool, user.studentId);
-  // Dual visibility conditions + Strict Saturday-Only APS Test visibility using batch timezone (Asia/Kolkata)
+  const registeredElectives = await getStudentRegisteredElectiveCodes(
+    pool,
+    membership.batchId,
+    user.studentId,
+  );
+  // Dual visibility conditions: students see unlocked past/current assessments for their batch/dept (strictly scoped to registered electives)
   const conditions = [
     'a.batch_id = ?',
     '(a.department_id IS NULL OR a.department_id = ?)',
     "a.status IN ('PUBLISHED', 'COMPLETED', 'APPROVED')",
     "a.validation_status = 'VALID'",
-    `(
-      (a.assessment_kind = 'SATURDAY_APTITUDE' AND ((a.scheduled_date = ? AND ? = 1) OR aa.id IS NOT NULL))
-      OR
-      (a.assessment_kind <> 'SATURDAY_APTITUDE' AND a.scheduled_date <= ?)
-    )`,
+    'a.scheduled_date <= ?',
   ];
   const values: unknown[] = [
     membership.batchId,
     membership.departmentId,
-    control.todayDateStr,
-    control.isSaturday ? 1 : 0,
     control.todayDateStr,
   ];
 
@@ -110,7 +115,8 @@ export async function listStudentAssessments(
     pool,
     `SELECT a.*, d.code AS department_code,
             aa.id AS attempt_id, aa.mcq_score, aa.coding_score, aa.total_score,
-            aa.max_score, aa.percent_score, aa.passed, aa.submitted_at
+            aa.max_score, aa.percent_score, aa.passed, aa.is_blocked, aa.blocked_reason,
+            aa.blocked_at, aa.attempt_status, aa.submitted_at
      FROM assessments a
      LEFT JOIN departments d ON d.id = a.department_id
      LEFT JOIN assessment_attempts aa ON aa.assessment_id = a.id AND aa.student_id = ?
@@ -119,7 +125,86 @@ export async function listStudentAssessments(
     [user.studentId, ...values],
   );
 
-  return rows.map(mapAssessmentRow);
+  return rows
+    .filter((r) => {
+      if (!r.elective_course_code) return true;
+      return registeredElectives.has(String(r.elective_course_code).toUpperCase());
+    })
+    .map(mapAssessmentRow);
+}
+
+function safeJsonParseLocal<T>(raw: unknown, fallback: T): T {
+  if (raw === null || raw === undefined) return fallback;
+  if (typeof raw !== 'string') return raw as T;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function recordAssessmentQuestionOpen(
+  user: RequestUser,
+  assessmentId: number,
+  body: { questionKind: 'MCQ' | 'CODING'; questionId: number },
+): Promise<{ recorded: boolean }> {
+  if (!user.studentId) {
+    throw new ForbiddenError('Student profile required');
+  }
+  const pool = getPool();
+  const membership = await getStudentBatchDept(user.studentId);
+  if (!membership) {
+    throw new ForbiddenError('Student is not assigned to an active batch');
+  }
+
+  const rows = await queryRows<RowDataPacket>(
+    pool,
+    'SELECT id, batch_id, department_id, elective_course_code, scheduled_date, status, validation_status FROM assessments WHERE id = ? LIMIT 1',
+    [assessmentId],
+  );
+  const assess = rows[0];
+  if (!assess) {
+    throw new NotFoundError('Assessment not found');
+  }
+  if (
+    Number(assess.batch_id) !== membership.batchId ||
+    (assess.department_id !== null && Number(assess.department_id) !== membership.departmentId)
+  ) {
+    throw new ForbiddenError('You do not have access to this assessment');
+  }
+  if (assess.elective_course_code) {
+    const reg = await getStudentRegisteredElectiveCodes(pool, membership.batchId, user.studentId);
+    if (!reg.has(String(assess.elective_course_code).toUpperCase())) {
+      throw new ForbiddenError('You are not registered for this elective assessment');
+    }
+  }
+  if (!['APPROVED', 'PUBLISHED'].includes(String(assess.status))) {
+    throw new ForbiddenError('Assessment is not active');
+  }
+
+  const control = await getStudentRoadmapControl(pool, user.studentId);
+  const schedDateStr =
+    assess.scheduled_date instanceof Date
+      ? assess.scheduled_date.toISOString().slice(0, 10)
+      : String(assess.scheduled_date).slice(0, 10);
+
+  if (schedDateStr !== control.todayDateStr) {
+    throw new ForbiddenError(
+      'Assessment questions can only be opened on the assigned academic day',
+    );
+  }
+
+  await assertStudentExamNotBlocked(pool, user.studentId, { assessmentId });
+
+  await executeStatement(
+    pool,
+    `INSERT IGNORE INTO assessment_question_opens
+      (assessment_id, student_id, question_kind, question_id)
+     VALUES (?, ?, ?, ?)`,
+    [assessmentId, user.studentId, body.questionKind, body.questionId],
+  );
+
+  return { recorded: true };
 }
 
 export async function getStudentAssessmentDetail(
@@ -138,8 +223,11 @@ export async function getStudentAssessmentDetail(
   const rows = await queryRows<RowDataPacket>(
     pool,
     `SELECT a.*, d.code AS department_code,
-            aa.id AS attempt_id, aa.mcq_answers_json, aa.mcq_score, aa.coding_score,
-            aa.total_score, aa.max_score, aa.percent_score, aa.passed, aa.submitted_at
+            aa.id AS attempt_id, aa.mcq_answers_json, aa.coding_answers_json,
+            aa.opened_mcq_ids_json, aa.opened_coding_ids_json,
+            aa.mcq_score, aa.coding_score,
+            aa.total_score, aa.max_score, aa.percent_score, aa.passed, aa.is_blocked,
+            aa.blocked_reason, aa.blocked_at, aa.attempt_status, aa.submitted_at
      FROM assessments a
      LEFT JOIN departments d ON d.id = a.department_id
      LEFT JOIN assessment_attempts aa ON aa.assessment_id = a.id AND aa.student_id = ?
@@ -157,6 +245,12 @@ export async function getStudentAssessmentDetail(
   ) {
     throw new ForbiddenError('You do not have access to this assessment');
   }
+  if (row.elective_course_code) {
+    const reg = await getStudentRegisteredElectiveCodes(pool, membership.batchId, user.studentId);
+    if (!reg.has(String(row.elective_course_code).toUpperCase())) {
+      throw new ForbiddenError('You are not registered for this elective assessment');
+    }
+  }
 
   if (!['APPROVED', 'PUBLISHED', 'COMPLETED'].includes(String(row.status))) {
     throw new ForbiddenError('This assessment has not been approved yet');
@@ -164,23 +258,58 @@ export async function getStudentAssessmentDetail(
   if (String(row.validation_status) === 'FLAGGED') {
     throw new ForbiddenError('This assessment is flagged for validation correction');
   }
+  await assertStudentExamNotBlocked(pool, user.studentId, { assessmentId });
   const control = await getStudentRoadmapControl(pool, user.studentId);
   const schedDateStr =
     row.scheduled_date instanceof Date
       ? row.scheduled_date.toISOString().slice(0, 10)
       : String(row.scheduled_date).slice(0, 10);
 
-  if (row.assessment_kind === 'SATURDAY_APTITUDE') {
-    if (!row.attempt_id && (schedDateStr !== control.todayDateStr || !control.isSaturday)) {
-      throw new ForbiddenError(
-        'APS assessment is only accessible to students on its scheduled Saturday',
-      );
-    }
-  } else if (schedDateStr > control.todayDateStr) {
-    throw new ForbiddenError('Assessment is locked until its scheduled calendar date arrives');
+  if (schedDateStr > control.todayDateStr) {
+    throw new ForbiddenError('Assessment is locked until its assigned academic day arrives');
   }
 
+  const isToday = schedDateStr === control.todayDateStr;
+  const isPastDay = schedDateStr < control.todayDateStr;
+  const answersRevealed = control.todayDateStr > schedDateStr;
+  const [yr, mo, dy] = schedDateStr.split('-').map(Number);
+  const nextDateObj = new Date(Date.UTC(yr || 2026, (mo || 1) - 1, (dy || 1) + 1));
+  const answersRevealDate = nextDateObj.toISOString().slice(0, 10);
+
   const summary = mapAssessmentRow(row);
+  const accessState = isToday ? 'OPEN_TODAY' : 'PAST_READ_ONLY';
+  const canAttempt = isToday && !summary.attempt && String(row.status) !== 'COMPLETED';
+  const canSubmit = canAttempt;
+  const isReadOnly = !canAttempt;
+
+  // Compute exact set of opened/attempted questions (strictly required for past read-only assessments)
+  const openRows = await queryRows<RowDataPacket & { question_kind: 'MCQ' | 'CODING'; question_id: number }>(
+    pool,
+    'SELECT question_kind, question_id FROM assessment_question_opens WHERE assessment_id = ? AND student_id = ?',
+    [assessmentId, user.studentId],
+  );
+  const openedMcqIds = new Set<number>(
+    safeJsonParseLocal<number[]>(row.opened_mcq_ids_json, []).map(Number),
+  );
+  const openedCodingIds = new Set<number>(
+    safeJsonParseLocal<number[]>(row.opened_coding_ids_json, []).map(Number),
+  );
+  for (const o of openRows) {
+    if (o.question_kind === 'MCQ') openedMcqIds.add(Number(o.question_id));
+    if (o.question_kind === 'CODING') openedCodingIds.add(Number(o.question_id));
+  }
+
+  const selectedMap = safeJsonParseLocal<Record<string, number>>(row.mcq_answers_json, {});
+  for (const k of Object.keys(selectedMap)) {
+    const numId = Number(k);
+    if (Number.isInteger(numId) && numId > 0) openedMcqIds.add(numId);
+  }
+  const submittedCodingList = safeJsonParseLocal<
+    Array<{ questionId: number; language: ProgrammingLanguage; sourceCode?: string }>
+  >(row.coding_answers_json, []);
+  for (const sc of submittedCodingList) {
+    if (sc.questionId) openedCodingIds.add(Number(sc.questionId));
+  }
 
   // Load coding questions (strictly WITHOUT reference_solution or hidden test cases)
   const cqRows = await queryRows<RowDataPacket>(
@@ -194,7 +323,12 @@ export async function getStudentAssessmentDetail(
      ORDER BY acq.slot_order ASC`,
     [assessmentId],
   );
-  const qIds = cqRows.map((q) => Number(q.id));
+  // Rule 2: For a past assessment, filter coding questions strictly to those opened/attempted
+  const visibleCqRows = isPastDay
+    ? cqRows.filter((q) => openedCodingIds.has(Number(q.id)))
+    : cqRows;
+
+  const qIds = visibleCqRows.map((q) => Number(q.id));
   const sampleMap = new Map<number, StudentContestQuestionDto['sampleTestCases']>();
   if (qIds.length > 0) {
     const ph = qIds.map(() => '?').join(',');
@@ -217,7 +351,7 @@ export async function getStudentAssessmentDetail(
     }
   }
 
-  const codingQuestions: StudentContestQuestionDto[] = cqRows.map((q) => ({
+  const codingQuestions: StudentContestQuestionDto[] = visibleCqRows.map((q) => ({
     id: Number(q.id),
     slotOrder: Number(q.slot_order),
     topicName: String(q.topic_name),
@@ -230,7 +364,7 @@ export async function getStudentAssessmentDetail(
     sampleTestCases: sampleMap.get(Number(q.id)) ?? [],
   }));
 
-  // Load MCQs (strictly WITHOUT correct_option_index or explanation before submission)
+  // Load MCQs (strictly WITHOUT correct_option_index or explanation on the assessment day!)
   const mcqRows = await queryRows<RowDataPacket>(
     pool,
     `SELECT id, difficulty, question_text, options_json, correct_option_index, explanation, source_reference
@@ -239,30 +373,34 @@ export async function getStudentAssessmentDetail(
      ORDER BY id ASC`,
     [assessmentId],
   );
+  const visibleMcqRows = isPastDay
+    ? mcqRows.filter((m) => openedMcqIds.has(Number(m.id)))
+    : mcqRows;
 
-  const mcqs: McqQuestionDto[] = mcqRows.map((m) => ({
+  const mcqs: McqQuestionDto[] = visibleMcqRows.map((m) => ({
     id: Number(m.id),
     difficulty: m.difficulty,
     questionText: String(m.question_text),
-    options:
-      typeof m.options_json === 'string'
-        ? (JSON.parse(m.options_json) as string[])
-        : (m.options_json as string[]),
+    options: safeJsonParseLocal<string[]>(m.options_json, []),
     sourceReference: m.source_reference ? String(m.source_reference) : null,
   }));
 
+  // Rule 3: Backend strictly withholds correctOptionIndex, isCorrect, and explanation on assessment day!
   let mcqReview: AssessmentDetailDto['mcqReview'];
-  if (summary.attempt) {
-    const selectedMap = row.mcq_answers_json
-      ? typeof row.mcq_answers_json === 'string'
-        ? (JSON.parse(row.mcq_answers_json) as Record<string, number>)
-        : (row.mcq_answers_json as Record<string, number>)
-      : {};
-    mcqReview = mcqRows.map((m) => {
-      const sel = selectedMap[String(m.id)] ?? null;
+  if (summary.attempt || isPastDay) {
+    mcqReview = visibleMcqRows.map((m) => {
+      const mid = Number(m.id);
+      const sel = selectedMap[String(mid)] ?? null;
+      if (!answersRevealed) {
+        return {
+          mcqId: mid,
+          questionText: String(m.question_text),
+          selectedOption: sel,
+        };
+      }
       const correct = Number(m.correct_option_index);
       return {
-        mcqId: Number(m.id),
+        mcqId: mid,
         questionText: String(m.question_text),
         selectedOption: sel,
         correctOptionIndex: correct,
@@ -274,8 +412,25 @@ export async function getStudentAssessmentDetail(
 
   return {
     ...summary,
+    accessState,
+    canAttempt,
+    canSubmit,
+    isReadOnly,
+    answersRevealed,
+    answersRevealDate,
     mcqs,
     codingQuestions,
+    submittedCodingAnswers:
+      summary.attempt || isPastDay
+        ? submittedCodingList
+            .filter((c) => !isPastDay || openedCodingIds.has(Number(c.questionId)))
+            .map((c) => ({
+              questionId: Number(c.questionId),
+              language: c.language,
+              sourceCode: String(c.sourceCode ?? ''),
+            }))
+        : undefined,
+    submittedMcqAnswers: summary.attempt || isPastDay ? selectedMap : undefined,
     mcqReview,
   };
 }
@@ -313,6 +468,12 @@ export async function submitStudentAssessment(
     throw new ForbiddenError('You cannot submit to an assessment outside your batch/department');
   }
 
+  if (assess.elective_course_code) {
+    const reg = await getStudentRegisteredElectiveCodes(pool, membership.batchId, user.studentId);
+    if (!reg.has(String(assess.elective_course_code).toUpperCase())) {
+      throw new ForbiddenError('You are not registered for this elective assessment');
+    }
+  }
   if (!['APPROVED', 'PUBLISHED'].includes(String(assess.status))) {
     throw new ForbiddenError('Assessment is not open for submissions');
   }
@@ -324,19 +485,20 @@ export async function submitStudentAssessment(
     assess.scheduled_date instanceof Date
       ? assess.scheduled_date.toISOString().slice(0, 10)
       : String(assess.scheduled_date).slice(0, 10);
-  if (assess.assessment_kind === 'SATURDAY_APTITUDE') {
-    if (assessSchedDate !== control.todayDateStr || !control.isSaturday) {
-      throw new ForbiddenError(
-        'APS assessment submissions are only permitted on the scheduled Saturday',
-      );
-    }
-  } else if (assessSchedDate > control.todayDateStr) {
-    throw new ForbiddenError('Cannot submit an assessment before its scheduled calendar date');
+  // Rule 1: Assessment submissions are strictly allowed ONLY on the assigned academic day
+  if (assessSchedDate !== control.todayDateStr) {
+    throw new ForbiddenError(
+      assessSchedDate > control.todayDateStr
+        ? 'Cannot submit an assessment before its assigned academic day'
+        : 'Past assessments are read-only and can no longer be resumed or submitted',
+    );
   }
+
+  await assertStudentExamNotBlocked(pool, user.studentId, { assessmentId });
 
   const existingAttempt = await queryRows<RowDataPacket>(
     pool,
-    'SELECT id FROM assessment_attempts WHERE assessment_id = ? AND student_id = ? LIMIT 1',
+    'SELECT id, is_blocked, attempt_status FROM assessment_attempts WHERE assessment_id = ? AND student_id = ? LIMIT 1',
     [assessmentId, user.studentId],
   );
   if (existingAttempt.length > 0) {
@@ -409,16 +571,43 @@ export async function submitStudentAssessment(
     const percentScore = Math.round((totalScore / maxScore) * 10000) / 100;
     const passed = percentScore >= Number(assess.passing_percent ?? 70) ? 1 : 0;
 
+    const openedRows = await queryRows<RowDataPacket & { question_kind: 'MCQ' | 'CODING'; question_id: number }>(
+      conn,
+      'SELECT question_kind, question_id FROM assessment_question_opens WHERE assessment_id = ? AND student_id = ?',
+      [assessmentId, user.studentId],
+    );
+    const openedMcqs = new Set<number>(
+      openedRows.filter((o) => o.question_kind === 'MCQ').map((o) => Number(o.question_id)),
+    );
+    const openedCoding = new Set<number>(
+      openedRows.filter((o) => o.question_kind === 'CODING').map((o) => Number(o.question_id)),
+    );
+    for (const k of Object.keys(body.mcqAnswers)) {
+      const idNum = Number(k);
+      if (Number.isInteger(idNum) && idNum > 0) openedMcqs.add(idNum);
+    }
+    for (const c of body.codingAnswers) {
+      if (c.questionId) openedCoding.add(Number(c.questionId));
+    }
+
     await executeStatement(
       conn,
       `INSERT INTO assessment_attempts
-        (assessment_id, student_id, mcq_answers_json, coding_answers_json, mcq_score, coding_score, total_score, max_score, percent_score, passed)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (assessment_id, student_id, mcq_answers_json, opened_mcq_ids_json, coding_answers_json, opened_coding_ids_json, mcq_score, coding_score, total_score, max_score, percent_score, passed)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         assessmentId,
         user.studentId,
         JSON.stringify(body.mcqAnswers),
-        JSON.stringify(body.codingAnswers.map((c) => ({ questionId: c.questionId, language: c.language }))),
+        JSON.stringify(Array.from(openedMcqs)),
+        JSON.stringify(
+          body.codingAnswers.map((c) => ({
+            questionId: c.questionId,
+            language: c.language,
+            sourceCode: c.sourceCode,
+          })),
+        ),
+        JSON.stringify(Array.from(openedCoding)),
         mcqScore,
         codingScore,
         totalScore,

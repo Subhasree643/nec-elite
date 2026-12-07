@@ -10,6 +10,7 @@ import {
 import type { SubmissionDto } from '@nec-elite/shared-types';
 import { Card, PaginationControls, StateView, StatusBadge } from '../../components/ui/CommonUi';
 import { ProctoringMonitor } from '../../components/ProctoringMonitor';
+import { disableMonacoClipboardOnMount } from '../../components/monacoSecurity';
 import { apiClient } from '../../services/api';
 
 const MONACO_LANG_MAP: Record<ProgrammingLanguage, string> = {
@@ -138,6 +139,9 @@ export function ContestIdePage() {
             contestId={id}
             examTitle={contestQuery.data.data.title}
             isSubmitted={contestQuery.data.data.status === 'COMPLETED'}
+            onTerminated={() => {
+              void qc.invalidateQueries({ queryKey: ['student-contest-detail', id] });
+            }}
           >
           <Card title={contestQuery.data.data.title}>
             <div className="filter-group" style={{ marginBottom: 14 }}>
@@ -181,10 +185,38 @@ export function ContestIdePage() {
               <div className="form-grid">
                 {contestQuery.data.data.mcqSubmission && (
                   <div className="card" style={{ background: '#ecfdf5', borderColor: '#a7f3d0', marginBottom: 0 }}>
-                    <strong>Submitted MCQs:</strong>{' '}
-                    {contestQuery.data.data.mcqSubmission.correctCount} /{' '}
-                    {contestQuery.data.data.mcqSubmission.totalQuestions} correct (MCQ Score:{' '}
-                    {contestQuery.data.data.mcqSubmission.mcqScore})
+                    <div>
+                      <strong>Submitted MCQs:</strong>{' '}
+                      {contestQuery.data.data.mcqSubmission.correctCount} /{' '}
+                      {contestQuery.data.data.mcqSubmission.totalQuestions} correct (MCQ Score:{' '}
+                      {contestQuery.data.data.mcqSubmission.mcqScore})
+                    </div>
+                    {!contestQuery.data.data.answersRevealed && (
+                      <div style={{ fontSize: 12, color: '#92400e', marginTop: 4 }}>
+                        Correct answers and explanations remain hidden on the contest day and unlock after the contest day ends.
+                      </div>
+                    )}
+                    {contestQuery.data.data.answersRevealed &&
+                      contestQuery.data.data.mcqSubmission.review && (
+                        <div className="form-grid" style={{ gap: 8, marginTop: 10 }}>
+                          {contestQuery.data.data.mcqSubmission.review.map((r, rIdx) => (
+                            <div
+                              key={r.mcqId}
+                              style={{ padding: 8, background: '#ffffff', borderRadius: 6, border: '1px solid #cbd5e1', fontSize: 12 }}
+                            >
+                              <div>
+                                <strong>Q{rIdx + 1}:</strong> {r.questionText}{' '}
+                                <StatusBadge value={r.isCorrect ? 'ACCEPTED' : 'WRONG_ANSWER'} />
+                              </div>
+                              {r.explanation && (
+                                <div style={{ color: 'var(--text-muted)', marginTop: 3 }}>
+                                  Explanation: {r.explanation}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                   </div>
                 )}
                 {(contestQuery.data.data.mcqs ?? []).map((m, idx) => (
@@ -284,8 +316,13 @@ export function ContestIdePage() {
                       height="380px"
                       language={MONACO_LANG_MAP[language]}
                       value={code}
+                      onMount={disableMonacoClipboardOnMount}
                       onChange={(val) => setCode(val ?? '')}
-                      options={{ minimap: { enabled: false }, fontSize: 14 }}
+                      options={{
+                        minimap: { enabled: false },
+                        fontSize: 14,
+                        contextmenu: false,
+                      }}
                     />
                   </div>
 

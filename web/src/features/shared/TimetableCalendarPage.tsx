@@ -457,9 +457,33 @@ export function TimetableCalendarPage({
                           <td>
                             <strong>{item.title}</strong>
                             {item.description && (
-                              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                              <div style={{ fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'pre-line' }}>
                                 {item.description}
                               </div>
+                            )}
+                            {item.details && (
+                              <details style={{ marginTop: 6, fontSize: 12 }}>
+                                <summary style={{ cursor: 'pointer', color: '#1d4ed8', fontWeight: 600 }}>
+                                  View Learning Objectives &amp; Outcome
+                                </summary>
+                                <div style={{ marginTop: 6, padding: 8, background: '#f8fafc', borderRadius: 6, border: '1px solid var(--border)' }}>
+                                  {item.details.learningObjectives?.length > 0 && (
+                                    <div>
+                                      <strong>Objectives:</strong> {item.details.learningObjectives.join(' • ')}
+                                    </div>
+                                  )}
+                                  {item.details.syllabusContext && (
+                                    <div style={{ marginTop: 4 }}>
+                                      <strong>Syllabus Context:</strong> {item.details.syllabusContext}
+                                    </div>
+                                  )}
+                                  {item.details.expectedOutcome && (
+                                    <div style={{ marginTop: 4 }}>
+                                      <strong>Expected Outcome:</strong> {item.details.expectedOutcome}
+                                    </div>
+                                  )}
+                                </div>
+                              </details>
                             )}
                             {item.resources.length > 0 && (
                               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, ShieldAlert } from 'lucide-react';
+import { Camera, Maximize2, ShieldAlert } from 'lucide-react';
 import { apiClient } from '../services/api';
 
 interface Props {
@@ -7,6 +7,7 @@ interface Props {
   contestId?: number;
   examTitle: string;
   isSubmitted: boolean;
+  onTerminated?: (reason: string) => void;
   children: React.ReactNode;
 }
 
@@ -15,6 +16,7 @@ export function ProctoringMonitor({
   contestId,
   examTitle,
   isSubmitted,
+  onTerminated,
   children,
 }: Props) {
   const [consentGiven, setConsentGiven] = useState(false);
@@ -24,13 +26,19 @@ export function ProctoringMonitor({
   );
   const [tabSwitches, setTabSwitches] = useState(0);
   const [copyPastes, setCopyPastes] = useState(0);
+  const [fullscreenExits, setFullscreenExits] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [flagged, setFlagged] = useState(false);
+  const [isTerminated, setIsTerminated] = useState(false);
+  const [terminatedReason, setTerminatedReason] = useState<string | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const sessionIdRef = useRef<number | null>(null);
+  const isTerminatedRef = useRef(false);
 
   const stopCameraAndEndSession = async () => {
     if (streamRef.current) {
@@ -45,13 +53,16 @@ export function ProctoringMonitor({
       setSessionId(null);
       await apiClient.endProctoringSession(sid).catch(() => undefined);
     }
+    if (typeof document !== 'undefined' && document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => undefined);
+    }
   };
 
   useEffect(() => {
-    if (isSubmitted) {
+    if (isSubmitted || isTerminated) {
       void stopCameraAndEndSession();
     }
-  }, [isSubmitted]);
+  }, [isSubmitted, isTerminated]);
 
   useEffect(() => {
     return () => {
@@ -59,10 +70,25 @@ export function ProctoringMonitor({
     };
   }, []);
 
+  const requestExamFullscreen = async () => {
+    try {
+      const root = document.documentElement;
+      if (root?.requestFullscreen && !document.fullscreenElement) {
+        await root.requestFullscreen();
+        setIsFullscreen(true);
+      }
+    } catch {
+      // Browser may require gesture click — warning overlay gives explicit Re-enter button
+    }
+  };
+
   const startProctoring = async () => {
     if (starting || isSubmitted) return;
     setStarting(true);
+    setStartError(null);
     let camState: 'ACTIVE' | 'DENIED' | 'FAILED' = 'FAILED';
+
+    await requestExamFullscreen();
 
     try {
       if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
@@ -79,7 +105,6 @@ export function ProctoringMonitor({
     }
 
     setCameraStatus(camState);
-    setConsentGiven(true);
 
     try {
       const res = await apiClient.startProctoringSession({
@@ -91,23 +116,49 @@ export function ProctoringMonitor({
       sessionIdRef.current = res.data.sessionId;
       setSessionId(res.data.sessionId);
       setFlagged(res.data.flaggedForReview);
-    } catch {
-      // Exam remains usable even if telemetry fails transiently
+      setConsentGiven(true);
+      if (typeof res.data === 'object' && 'fullscreenExitCount' in res.data) {
+        setFullscreenExits(Number((res.data as { fullscreenExitCount?: number }).fullscreenExitCount ?? 0));
+      }
+      if (typeof res.data === 'object' && 'isTerminated' in res.data && (res.data as { isTerminated?: boolean }).isTerminated) {
+        isTerminatedRef.current = true;
+        setIsTerminated(true);
+        const reason = 'Attempt permanently terminated due to fullscreen exit policy.';
+        setTerminatedReason(reason);
+        onTerminated?.(reason);
+      }
+    } catch (err) {
+      if (streamRef.current) {
+        for (const t of streamRef.current.getTracks()) t.stop();
+        streamRef.current = null;
+      }
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => undefined);
+      }
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Unable to start proctored session. This attempt may be blocked by policy.';
+      setStartError(message);
+      if (message.toLowerCase().includes('blocked') || message.toLowerCase().includes('terminated')) {
+        isTerminatedRef.current = true;
+        setIsTerminated(true);
+        setTerminatedReason(message);
+        onTerminated?.(message);
+      }
     } finally {
       setStarting(false);
     }
   };
 
-  // Attach MediaStream to preview video element once rendered
   useEffect(() => {
     if (videoRef.current && streamRef.current) {
       videoRef.current.srcObject = streamRef.current;
     }
   }, [consentGiven, cameraStatus]);
 
-  // Periodically send ephemeral live snapshot while exam is active (wiped on exam end; no video recording)
   useEffect(() => {
-    if (!sessionId || isSubmitted || cameraStatus !== 'ACTIVE') return;
+    if (!sessionId || isSubmitted || isTerminated || cameraStatus !== 'ACTIVE') return;
 
     const sendSnapshot = () => {
       const video = videoRef.current;
@@ -127,7 +178,7 @@ export function ProctoringMonitor({
           })
           .catch(() => undefined);
       } catch {
-        // Ignore snapshot capture issues
+        // Ignore transient capture issues
       }
     };
 
@@ -137,11 +188,42 @@ export function ProctoringMonitor({
       window.clearTimeout(initialTimer);
       window.clearInterval(interval);
     };
-  }, [sessionId, isSubmitted, cameraStatus]);
+  }, [sessionId, isSubmitted, isTerminated, cameraStatus]);
 
-  // Browser tab-switch & visibility monitoring
+  // Monitor fullscreen exits, tab switches, window blur, and global keyboard clipboard shortcuts
   useEffect(() => {
-    if (!sessionId || isSubmitted) return;
+    if (!sessionId || isSubmitted || isTerminated) return;
+
+    const handleEventResponse = (res: {
+      data: {
+        tabSwitchCount: number;
+        copyPasteCount: number;
+        fullscreenExitCount?: number;
+        flaggedForReview: boolean;
+        isTerminated?: boolean;
+        terminatedReason?: string | null;
+        warningMessage: string | null;
+      };
+    }) => {
+      setTabSwitches(res.data.tabSwitchCount);
+      setCopyPastes(res.data.copyPasteCount);
+      if (typeof res.data.fullscreenExitCount === 'number') {
+        setFullscreenExits(res.data.fullscreenExitCount);
+      }
+      setFlagged(res.data.flaggedForReview);
+      if (res.data.warningMessage) {
+        setWarningMsg(res.data.warningMessage);
+      }
+      if (res.data.isTerminated) {
+        isTerminatedRef.current = true;
+        setIsTerminated(true);
+        const reason =
+          res.data.terminatedReason ??
+          'Attempt permanently terminated after exiting fullscreen 3 times.';
+        setTerminatedReason(reason);
+        onTerminated?.(reason);
+      }
+    };
 
     const reportEvent = (
       eventType:
@@ -150,22 +232,14 @@ export function ProctoringMonitor({
         | 'COPY_ATTEMPT'
         | 'PASTE_ATTEMPT'
         | 'CUT_ATTEMPT'
-        | 'RIGHT_CLICK',
+        | 'CONTEXT_MENU_ATTEMPT'
+        | 'FULLSCREEN_EXIT',
       details: string,
     ) => {
+      if (isTerminatedRef.current) return;
       void apiClient
-        .recordProctoringEvent(sessionId, {
-          eventType,
-          details,
-        })
-        .then((res) => {
-          setTabSwitches(res.data.tabSwitchCount);
-          setCopyPastes(res.data.copyPasteCount);
-          setFlagged(res.data.flaggedForReview);
-          if (res.data.warningMessage) {
-            setWarningMsg(res.data.warningMessage);
-          }
-        })
+        .recordProctoringEvent(sessionId, { eventType, details })
+        .then(handleEventResponse)
         .catch(() => undefined);
     };
 
@@ -179,19 +253,44 @@ export function ProctoringMonitor({
       reportEvent('WINDOW_BLUR', 'Browser window lost focus during active exam');
     };
 
+    const onFullscreenChange = () => {
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      if (!active && !isSubmitted && !isTerminatedRef.current) {
+        reportEvent('FULLSCREEN_EXIT', 'Exited fullscreen mode during active proctored exam');
+      }
+    };
+
+    const onKeyDownCapture = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && ['c', 'v', 'x', 'a'].includes(e.key.toLowerCase())) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'a') return;
+        e.preventDefault();
+        e.stopPropagation();
+        const ev =
+          lower === 'c' ? 'COPY_ATTEMPT' : lower === 'v' ? 'PASTE_ATTEMPT' : 'CUT_ATTEMPT';
+        reportEvent(ev, `Keyboard shortcut blocked (${e.ctrlKey ? 'Ctrl' : 'Cmd'}+${e.key.toUpperCase()})`);
+      }
+    };
+
+    setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    document.addEventListener('keydown', onKeyDownCapture, true);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('blur', onBlur);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      document.removeEventListener('keydown', onKeyDownCapture, true);
     };
-  }, [sessionId, isSubmitted]);
+  }, [sessionId, isSubmitted, isTerminated, onTerminated]);
 
   const handleClipboardBlock = (
     e: React.ClipboardEvent<HTMLDivElement>,
     eventType: 'COPY_ATTEMPT' | 'PASTE_ATTEMPT' | 'CUT_ATTEMPT',
   ) => {
-    if (isSubmitted || !sessionId) return;
+    if (isSubmitted || isTerminated || !sessionId) return;
     e.preventDefault();
     void apiClient
       .recordProctoringEvent(sessionId, {
@@ -207,36 +306,74 @@ export function ProctoringMonitor({
   };
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (isSubmitted || !sessionId) return;
+    if (isSubmitted || isTerminated || !sessionId) return;
     e.preventDefault();
     void apiClient
       .recordProctoringEvent(sessionId, {
-        eventType: 'RIGHT_CLICK',
+        eventType: 'CONTEXT_MENU_ATTEMPT',
         details: 'Context menu blocked inside exam container',
+      })
+      .then((res) => {
+        setCopyPastes(res.data.copyPasteCount);
+        setWarningMsg(res.data.warningMessage ?? 'Right-click context menu is disabled during the exam.');
       })
       .catch(() => undefined);
   };
+
+  if (isTerminated) {
+    return (
+      <div
+        className="card"
+        style={{
+          borderColor: '#ef4444',
+          background: '#fef2f2',
+          color: '#7f1d1d',
+        }}
+      >
+        <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <ShieldAlert size={20} /> Exam Terminated &amp; Permanently Blocked
+        </h3>
+        <p style={{ margin: '8px 0' }}>
+          {terminatedReason ??
+            'Your attempt was permanently terminated after exiting fullscreen mode 3 times.'}
+        </p>
+        <p style={{ fontSize: 13, marginBottom: 0 }}>
+          Further attempts or submissions are blocked. Contact your Administrator to review proctoring
+          logs and reset access if approved.
+        </p>
+      </div>
+    );
+  }
 
   if (!isSubmitted && !consentGiven) {
     return (
       <div className="card" style={{ borderColor: '#bfdbfe', background: '#eff6ff' }}>
         <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Camera size={18} /> Proctored Exam Notice — {examTitle}
+          <Camera size={18} /> Proctored Fullscreen Exam Notice — {examTitle}
         </h3>
         <ul style={{ fontSize: 13, color: '#1e3a8a', paddingLeft: 18 }}>
-          <li>Webcam invigilation shows a live monitoring preview to authorized Coordinators &amp; Admin only while the exam is running.</li>
-          <li><strong>Privacy:</strong> No continuous video is recorded or archived; live monitoring frames are automatically deleted when your exam finishes.</li>
-          <li>Copy/paste, cut, right-click context menu, and tab/window switches are monitored and logged inside the exam workspace.</li>
-          <li>A single accidental window blur does not auto-disqualify you; repeated switches/attempts (3+) are flagged for invigilator review.</li>
-          <li>Note: Browser environments cannot enforce OS-level kiosk locking or block external physical devices.</li>
+          <li>
+            <strong>Mandatory Fullscreen Policy:</strong> Clicking Start enters fullscreen mode automatically. Exiting fullscreen is allowed at most twice with warnings; the <strong>3rd fullscreen exit permanently terminates &amp; blocks</strong> your attempt until Admin reset.
+          </li>
+          <li>
+            <strong>Clipboard &amp; Context Restriction:</strong> Copy, paste, cut, and right-click context menus (including inside the code editor) are blocked and logged.
+          </li>
+          <li>
+            <strong>Webcam Invigilation:</strong> Shows a live monitoring preview to authorized Coordinators &amp; Admin only while active (zero video recording; frames wiped immediately upon completion).
+          </li>
         </ul>
+        {startError && (
+          <div className="error-text" style={{ marginBottom: 10 }}>
+            {startError}
+          </div>
+        )}
         <button
           type="button"
           className="btn-primary"
           disabled={starting}
           onClick={() => void startProctoring()}
         >
-          {starting ? 'Initializing Camera & Session...' : 'I Understand — Enable Invigilation & Begin'}
+          {starting ? 'Entering Fullscreen & Initializing...' : 'Enter Fullscreen & Begin Exam'}
         </button>
       </div>
     );
@@ -244,10 +381,10 @@ export function ProctoringMonitor({
 
   return (
     <div
-      onCopy={(e) => handleClipboardBlock(e, 'COPY_ATTEMPT')}
-      onPaste={(e) => handleClipboardBlock(e, 'PASTE_ATTEMPT')}
-      onCut={(e) => handleClipboardBlock(e, 'CUT_ATTEMPT')}
-      onContextMenu={handleContextMenu}
+      onCopyCapture={(e) => handleClipboardBlock(e, 'COPY_ATTEMPT')}
+      onPasteCapture={(e) => handleClipboardBlock(e, 'PASTE_ATTEMPT')}
+      onCutCapture={(e) => handleClipboardBlock(e, 'CUT_ATTEMPT')}
+      onContextMenuCapture={handleContextMenu}
       style={{ userSelect: isSubmitted ? 'auto' : 'none' }}
     >
       {!isSubmitted && (
@@ -255,8 +392,8 @@ export function ProctoringMonitor({
           className="card"
           style={{
             marginBottom: 14,
-            borderColor: flagged ? '#ef4444' : '#bfdbfe',
-            background: flagged ? '#fef2f2' : '#f8fafc',
+            borderColor: flagged || fullscreenExits > 0 ? '#ef4444' : '#bfdbfe',
+            background: flagged || fullscreenExits > 0 ? '#fef2f2' : '#f8fafc',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
@@ -265,16 +402,42 @@ export function ProctoringMonitor({
           }}
         >
           <div style={{ flex: 1, fontSize: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, flexWrap: 'wrap' }}>
               <ShieldAlert size={15} />
-              Proctoring Active • Camera: {cameraStatus} • Tab Switches: {tabSwitches} • Copy/Paste Blocked: {copyPastes}
-              {flagged && <span className="badge badge-danger">Flagged for Coordinator Review</span>}
+              <span>
+                Proctoring Active • Camera: {cameraStatus} • Fullscreen Exits: {fullscreenExits}/3 • Tab Switches: {tabSwitches} • Clipboard Blocked: {copyPastes}
+              </span>
+              {flagged && <span className="badge badge-danger">Flagged for Review</span>}
             </div>
-            <div style={{ color: 'var(--text-muted)', marginTop: 4 }}>
-              Live preview active (zero archived video; wiped on submission). Browser security limits apply.
-            </div>
+            {!isFullscreen && (
+              <div
+                style={{
+                  marginTop: 8,
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  background: '#fee2e2',
+                  color: '#991b1b',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span>
+                  <strong>Fullscreen Required ({fullscreenExits}/3 exits recorded):</strong> Re-enter fullscreen immediately. On the 3rd exit your exam will permanently terminate.
+                </span>
+                <button
+                  type="button"
+                  className="btn-danger btn-sm"
+                  onClick={() => void requestExamFullscreen()}
+                >
+                  <Maximize2 size={13} /> Re-enter Fullscreen
+                </button>
+              </div>
+            )}
             {warningMsg && (
-              <div style={{ color: '#b91c1c', fontWeight: 600, marginTop: 4 }}>{warningMsg}</div>
+              <div style={{ color: '#b91c1c', fontWeight: 600, marginTop: 6 }}>{warningMsg}</div>
             )}
           </div>
           {cameraStatus === 'ACTIVE' && (
@@ -289,7 +452,6 @@ export function ProctoringMonitor({
                 borderRadius: 6,
                 objectFit: 'cover',
                 border: '1px solid var(--border)',
-                background: '#0f172a',
               }}
             />
           )}

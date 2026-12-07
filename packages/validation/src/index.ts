@@ -62,7 +62,7 @@ export const createCoordinatorSchema = z.object({
 
 export const updateCoordinatorSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
-  status: z.enum([USER_STATUS.ACTIVE, USER_STATUS.INACTIVE, USER_STATUS.LOCKED]).optional(),
+  status: z.enum([USER_STATUS.ACTIVE, USER_STATUS.INACTIVE]).optional(),
   batchIds: z.array(z.number().int().positive()).optional(),
 });
 
@@ -173,15 +173,16 @@ export const createStudentSchema = z.object({
 
 export const updateStudentSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
-  phone: z.string().trim().max(20).nullable().optional(),
+  phone: z
+    .string()
+    .trim()
+    .regex(/^[0-9+\-\s()]{7,20}$/, 'Phone number must be 7-20 valid phone characters')
+    .nullable()
+    .optional()
+    .or(z.literal('')),
   batchId: z.number().int().positive().optional(),
   status: z
-    .enum([
-      USER_STATUS.PENDING_APPROVAL,
-      USER_STATUS.ACTIVE,
-      USER_STATUS.INACTIVE,
-      USER_STATUS.LOCKED,
-    ])
+    .enum([USER_STATUS.PENDING_APPROVAL, USER_STATUS.ACTIVE, USER_STATUS.INACTIVE])
     .optional(),
   version: z.number().int().positive(),
 });
@@ -193,7 +194,38 @@ export const approvePendingStudentsSchema = z.object({
 
 export const studentSelfProfileUpdateSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
-  phone: z.string().trim().max(20).nullable().optional(),
+  phone: z
+    .string()
+    .trim()
+    .regex(/^[0-9+\-\s()]{7,20}$/, 'Phone number must be 7-20 valid phone characters')
+    .nullable()
+    .optional()
+    .or(z.literal('')),
+});
+
+const avatarDataUriSchema = z
+  .string()
+  .trim()
+  .max(900_000, 'Profile picture is too large (max ~650 KB encoded image)')
+  .refine(
+    (v) => /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(v),
+    'Profile picture must be a valid PNG, JPEG, WebP, or GIF image',
+  );
+
+export const updateProfileSchema = z.object({
+  fullName: z.string().trim().min(2).max(120).optional(),
+  phone: z
+    .string()
+    .trim()
+    .regex(/^[0-9+\-\s()]{7,20}$/, 'Phone number must be 7-20 valid phone characters')
+    .nullable()
+    .optional()
+    .or(z.literal('')),
+  avatarData: avatarDataUriSchema.nullable().optional(),
+});
+
+export const resetProctoringAttemptSchema = z.object({
+  reason: z.string().trim().min(3, 'Reason is required to reset blocked attempt').max(255),
 });
 
 export const excelMappingSchema = z.object({
@@ -208,6 +240,7 @@ export const excelMappingSchema = z.object({
     batchLabel: z.string().trim().optional(),
     phone: z.string().trim().optional(),
     password: z.string().trim().optional(),
+    electives: z.string().trim().optional(),
   }),
 });
 
@@ -498,4 +531,27 @@ export const proctoringEventSchema = z.object({
 export const proctoringSnapshotSchema = z.object({
   cameraStatus: z.enum(['NOT_STARTED', 'ACTIVE', 'DENIED', 'DISCONNECTED', 'FAILED']),
   snapshotBase64: z.string().max(220_000).nullable().optional(),
+});
+
+export const assignStudentElectivesSchema = z.object({
+  courseCodes: z.array(z.string().trim().min(3).max(32)).max(10),
+});
+
+export const bulkAssignElectivesSchema = z.object({
+  batchId: z.number().int().positive(),
+  studentIds: z.array(z.number().int().positive()).min(1),
+  courseCodes: z.array(z.string().trim().min(3).max(32)).max(10),
+});
+
+export const deleteBatchConfirmSchema = z.object({
+  confirmBatchName: z.string().trim().min(1).max(80),
+});
+
+export const recordAssessmentQuestionOpenSchema = z.object({
+  questionKind: z.enum(['MCQ', 'CODING']),
+  questionId: z.number().int().positive(),
+});
+
+export const submitDailyAptitudeSchema = z.object({
+  answers: z.record(z.string(), z.number().int().min(0).max(5)),
 });

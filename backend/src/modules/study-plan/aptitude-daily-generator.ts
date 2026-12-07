@@ -2,6 +2,9 @@ import type { ParsedResourceItem } from './resource-catalog';
 
 export interface DailyAptitudeTaskBlueprint {
   topicName: string;
+  subtopicSlug: string;
+  subtopicName: string;
+  weekRangeLabel: string;
   title: string;
   description: string;
   questionCount: number;
@@ -183,19 +186,73 @@ const APTITUDE_TOPIC_CATALOG: AptitudeTopicCatalogEntry[] = [
     testbookUrl: 'https://testbook.com/objective-questions/mcq-on-data-interpretation--5eea6a0d39140f30f369e205',
   },
   {
-    topicName: 'Logical Reasoning & Mixed Quantitative Drills',
+    topicName: 'Seating Arrangement & Puzzles',
     weekMin: 7,
+    weekMax: 8,
+    focusSummary: 'Weeks 7-14 Mixed Sets & Mocks (Approved Reasoning Track): linear, circular, and constraint puzzles.',
+    quantLabel: '10 Mixed Arithmetic & Ratio drills',
+    reasoningLabel: '5 Seating Arrangement & Puzzle questions',
+    verbalOrDiLabel: '5 Data Sufficiency / Verbal questions',
+    indiabixUrl: 'https://www.indiabix.com/logical-reasoning/seating-arrangement/',
+    prepinstaUrl: 'https://prepinsta.com/seating-arrangement-questions/',
+    gfgUrl: 'https://www.geeksforgeeks.org/aptitude-gq/',
+    testbookUrl: 'https://testbook.com/objective-questions/mcq-on-seating-arrangement--5eea6a0d39140f30f369e14e',
+  },
+  {
+    topicName: 'Syllogisms & Data Sufficiency',
+    weekMin: 9,
+    weekMax: 10,
+    focusSummary: 'Weeks 7-14 Mixed Sets & Mocks (Approved Analytical Track): Venn syllogisms, statements & data sufficiency.',
+    quantLabel: '10 Mixed Quant & Number drills',
+    reasoningLabel: '5 Syllogism & Coding-Decoding questions',
+    verbalOrDiLabel: '5 Data Sufficiency questions',
+    indiabixUrl: 'https://www.indiabix.com/logical-reasoning/syllogism/',
+    prepinstaUrl: 'https://prepinsta.com/syllogism-questions-and-answers/',
+    gfgUrl: 'https://www.geeksforgeeks.org/aptitude-gq/',
+    testbookUrl: 'https://testbook.com/objective-questions/mcq-on-syllogism--5eea6a0d39140f30f369e15a',
+  },
+  {
+    topicName: 'Verbal Ability & Reading Comprehension',
+    weekMin: 11,
+    weekMax: 12,
+    focusSummary: 'Weeks 7-14 Mixed Sets & Mocks (Approved Verbal & DI Track): RC passages, grammar correction, para-jumbles & DI.',
+    quantLabel: '10 Data Interpretation & Quant problems',
+    reasoningLabel: '5 Logical Deduction questions',
+    verbalOrDiLabel: '5 Verbal RC & Para-jumble questions',
+    indiabixUrl: 'https://www.indiabix.com/verbal-ability/questions-and-answers/',
+    prepinstaUrl: 'https://prepinsta.com/verbal-ability-questions/',
+    gfgUrl: 'https://www.geeksforgeeks.org/aptitude-gq/',
+    testbookUrl: 'https://testbook.com/objective-questions/mcq-on-reading-comprehension--5eea6a0d39140f30f369e1b2',
+  },
+  {
+    topicName: 'Mixed Sets & Placement Mocks',
+    weekMin: 13,
     weekMax: 52,
-    focusSummary: 'Syllogisms, seating arrangement, mixed arithmetic speed drills & timed company placement sets.',
+    focusSummary: 'Weeks 7-14 Mixed Sets & Mocks: full company-pattern speed sets (TCS NQT, Infosys, AMCAT, PrepInsta).',
     quantLabel: '10 Mixed Quantitative Aptitude problems',
     reasoningLabel: '5 Seating / Syllogism Reasoning questions',
-    verbalOrDiLabel: '5 Verbal & Reading Comprehension questions',
-    indiabixUrl: 'https://www.indiabix.com/logical-reasoning/questions-and-answers/',
+    verbalOrDiLabel: '5 Verbal & Data Interpretation questions',
+    indiabixUrl: 'https://www.indiabix.com/aptitude/questions-and-answers/',
     prepinstaUrl: 'https://prepinsta.com/placement-aptitude-questions/',
     gfgUrl: 'https://www.geeksforgeeks.org/aptitude-gq/',
     testbookUrl: 'https://testbook.com/objective-questions/mcq-on-logical-reasoning--5eea6a0d39140f30f369e13a',
   },
 ];
+
+export function getAptitudeTopicsForWeek(weekNumber: number): string[] {
+  const entries = APTITUDE_TOPIC_CATALOG.filter(
+    (c) => weekNumber >= c.weekMin && weekNumber <= c.weekMax,
+  );
+  if (entries.length > 0) return entries.map((e) => e.topicName);
+  return ['Mixed Sets & Placement Mocks', 'Percentages', 'Ratio and Proportion', 'Seating Arrangement & Puzzles'];
+}
+
+export function getCumulativeAptitudeTopicsUpToWeek(weekNumber: number): string[] {
+  const entries = APTITUDE_TOPIC_CATALOG.filter((c) => c.weekMin <= weekNumber);
+  return entries.length > 0
+    ? entries.map((e) => e.topicName)
+    : ['Quantitative Aptitude', 'Logical Reasoning', 'Verbal & DI'];
+}
 
 function extractWorkbookWeekTopics(roadmapText?: string | null): Map<number, string[]> {
   const byWeek = new Map<number, string[]>();
@@ -252,15 +309,25 @@ export function buildDailyAptitudeTask(params: {
     selected = pool[(academicDayNumber - 1) % pool.length]!;
   }
 
+  const subtopicSlug = selected.topicName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const weekRangeLabel =
+    selected.weekMax >= 52 ? `Weeks ${selected.weekMin}–14` : `Weeks ${selected.weekMin}–${selected.weekMax}`;
+
   return {
     topicName: selected.topicName,
-    title: `Today's Aptitude Practice — ${selected.topicName}`,
+    subtopicSlug,
+    subtopicName: selected.focusSummary,
+    weekRangeLabel,
+    title: `Daily Aptitude Practice (${weekRangeLabel}) — ${selected.topicName}`,
     description: [
-      `Daily Target: 20 Questions`,
+      `Daily Target: 20 Practice Questions (10-Question Interactive Portal Quiz + Workbook Reference Sets)`,
       `• Quantitative Aptitude: ${selected.quantLabel}`,
       `• Logical Reasoning: ${selected.reasoningLabel}`,
       `• Verbal / DI: ${selected.verbalOrDiLabel}`,
-      `Focus: ${selected.focusSummary}`,
+      `Subtopic Focus (${weekRangeLabel}): ${selected.focusSummary}`,
     ].join('\n'),
     questionCount: 20,
     quantCount: 10,

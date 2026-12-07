@@ -1,5 +1,5 @@
 import { RowDataPacket } from 'mysql2/promise';
-import type { NotificationDto } from '@nec-elite/shared-types';
+import type { AdminNotificationLogDto, NotificationDto } from '@nec-elite/shared-types';
 import { DbExecutor, executeStatement, getPool, queryRows } from '../../db/pool';
 import {
   buildPaginationMeta,
@@ -21,7 +21,7 @@ export async function sendBatchNotification(
 ): Promise<{ notificationId: number; recipientCount: number }> {
   const notifRes = await executeStatement(
     executor,
-    'INSERT INTO notifications (batch_id, title, message, category, created_by_id) VALUES (?, ?, ?, ?, ?)',
+    'INSERT INTO notifications (batch_id, title, message, category, created_by_id, dispatched_at) VALUES (?, ?, ?, ?, ?, NOW())',
     [input.batchId, input.title, input.message, input.category, input.createdById],
   );
   const notificationId = Number(notifRes.insertId);
@@ -39,7 +39,9 @@ export async function sendBatchNotification(
   for (const row of studentUserRows) {
     await executeStatement(
       executor,
-      'INSERT IGNORE INTO notification_recipients (notification_id, user_id) VALUES (?, ?)',
+      `INSERT IGNORE INTO notification_recipients
+        (notification_id, user_id, delivery_status, delivered_at)
+       VALUES (?, ?, 'DELIVERED', NOW())`,
       [notificationId, row.user_id],
     );
   }
@@ -55,6 +57,8 @@ interface NotificationRow extends RowDataPacket {
   reference_type: string | null;
   reference_id: number | null;
   target_path: string | null;
+  delivery_status: 'QUEUED' | 'DELIVERED';
+  delivered_at: Date | null;
   is_read: number;
   read_at: Date | null;
   created_at: Date;
@@ -88,6 +92,7 @@ export async function listUserNotifications(userId: number, rawQuery: unknown) {
   let sql = `
     SELECT nr.id, n.title, n.message, n.category,
            n.reference_type, n.reference_id, n.target_path,
+           nr.delivery_status, nr.delivered_at,
            nr.is_read, nr.read_at, nr.created_at
     FROM notification_recipients nr
     INNER JOIN notifications n ON n.id = nr.notification_id
@@ -114,6 +119,8 @@ export async function listUserNotifications(userId: number, rawQuery: unknown) {
     referenceType: r.reference_type ? String(r.reference_type) : null,
     referenceId: r.reference_id ? Number(r.reference_id) : null,
     targetPath: r.target_path ? String(r.target_path) : null,
+    deliveryStatus: r.delivery_status ?? 'DELIVERED',
+    deliveredAt: r.delivered_at ? new Date(r.delivered_at).toISOString() : null,
     isRead: Boolean(r.is_read),
     readAt: r.read_at ? new Date(r.read_at).toISOString() : null,
     createdAt: new Date(r.created_at).toISOString(),
@@ -142,4 +149,66 @@ export async function markNotificationRead(userId: number, recipientId: number) 
     throw new NotFoundError('Notification not found');
   }
   return { id: recipientId, isRead: true };
+}
+
+export async function listAdminNotificationHistory(rawQuery: unknown) {
+  const params = parsePaginationParams(
+    rawQuery,
+    { createdAt: 'n.created_at', id: 'n.id' },
+    'createdAt',
+  );
+  const pool = getPool();
+  const conditions = ['1 = 1'];
+  const values: unknown[] = [];
+  if (params.batchId) {
+    conditions.push('n.batch_id = ?');
+    values.push(params.batchId);
+  }
+  const where = conditions.join(' AND ');
+
+  const countRows = await queryRows<RowDataPacket & { total: number }>(
+    pool,
+    `SELECT COUNT(*) AS total FROM notifications n WHERE ${where}`,
+    values,
+  );
+  const totalRecords = Number(countRows[0]?.total ?? 0);
+
+  const rows = await queryRows<RowDataPacket>(
+    pool,
+    `SELECT n.id, n.batch_id, b.name AS batch_name, d.code AS department_code,
+            n.title, n.message, n.category, n.scheduled_for, n.dispatched_at, n.created_at,
+            COUNT(nr.id) AS recipient_count,
+            SUM(CASE WHEN nr.delivery_status = 'DELIVERED' THEN 1 ELSE 0 END) AS delivered_count,
+            SUM(CASE WHEN nr.is_read = 1 THEN 1 ELSE 0 END) AS read_count
+     FROM notifications n
+     LEFT JOIN batches b ON b.id = n.batch_id
+     LEFT JOIN departments d ON d.id = n.department_id
+     LEFT JOIN notification_recipients nr ON nr.notification_id = n.id
+     WHERE ${where}
+     GROUP BY n.id
+     ORDER BY n.created_at DESC, n.id DESC
+     LIMIT ? OFFSET ?`,
+    [...values, params.limit, params.offset],
+  );
+
+  const data: AdminNotificationLogDto[] = rows.map((r) => ({
+    id: Number(r.id),
+    batchId: r.batch_id ? Number(r.batch_id) : null,
+    batchName: r.batch_name ? String(r.batch_name) : null,
+    departmentCode: r.department_code ? String(r.department_code) : null,
+    title: String(r.title),
+    message: String(r.message),
+    category: String(r.category),
+    scheduledFor: r.scheduled_for ? new Date(r.scheduled_for as Date).toISOString() : null,
+    dispatchedAt: r.dispatched_at ? new Date(r.dispatched_at as Date).toISOString() : null,
+    createdAt: new Date(r.created_at as Date).toISOString(),
+    recipientCount: Number(r.recipient_count ?? 0),
+    deliveredCount: Number(r.delivered_count ?? 0),
+    readCount: Number(r.read_count ?? 0),
+  }));
+
+  return {
+    data,
+    pagination: buildPaginationMeta(params.page, params.limit, totalRecords),
+  };
 }

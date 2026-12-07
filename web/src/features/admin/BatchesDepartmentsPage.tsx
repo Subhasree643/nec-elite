@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { BatchDto, BatchEditImpactDto, DepartmentDto } from '@nec-elite/shared-types';
+import type { BatchDeleteImpactDto, BatchDto, BatchEditImpactDto, DepartmentDto } from '@nec-elite/shared-types';
 import { Card, PaginationControls, StateView, StatusBadge } from '../../components/ui/CommonUi';
 import { apiClient } from '../../services/api';
 
@@ -49,6 +49,31 @@ export function BatchesDepartmentsPage() {
     workingDatesText: string;
   } | null>(null);
   const [editImpact, setEditImpact] = useState<BatchEditImpactDto | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<BatchDeleteImpactDto | null>(null);
+  const [deleteConfirmName, setDeleteConfirmName] = useState('');
+
+  const deleteBatchMutation = useMutation({
+    mutationFn: (vars: { id: number; confirmName: string }) =>
+      apiClient.deleteBatch(vars.id, vars.confirmName),
+    onSuccess: () => {
+      setDeleteTarget(null);
+      setDeleteConfirmName('');
+      setNotice('Batch archived/deleted safely while preserving historical audit trails.');
+      void qc.invalidateQueries({ queryKey: ['batches'] });
+      void qc.invalidateQueries({ queryKey: ['admin-dashboard'] });
+    },
+    onError: (err) => setBatchError(err instanceof Error ? err.message : 'Failed to delete batch'),
+  });
+
+  const openDeleteModal = async (b: BatchDto) => {
+    setDeleteConfirmName('');
+    try {
+      const res = await apiClient.previewBatchDeleteImpact(b.id);
+      setDeleteTarget(res.data);
+    } catch (err) {
+      setBatchError(err instanceof Error ? err.message : 'Unable to inspect batch dependencies');
+    }
+  };
 
   const deptsQuery = useQuery({
     queryKey: ['departments'],
@@ -498,6 +523,14 @@ export function BatchesDepartmentsPage() {
                       >
                         {b.allowFutureTasks ? 'Future Open' : 'Date-Locked'}
                       </button>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        style={{ color: '#b91c1c', borderColor: '#fca5a5' }}
+                        onClick={() => void openDeleteModal(b)}
+                      >
+                        Delete Batch
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -740,6 +773,53 @@ export function BatchesDepartmentsPage() {
                   {updateBatchMutation.isPending ? 'Applying...' : 'Save Batch Changes'}
                 </button>
               </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="modal-backdrop">
+          <form
+            className="modal-card form-grid"
+            onSubmit={(e) => {
+              e.preventDefault();
+              deleteBatchMutation.mutate({ id: deleteTarget.batchId, confirmName: deleteConfirmName });
+            }}
+          >
+            <h3 style={{ margin: 0, color: '#b91c1c' }}>Delete Batch: {deleteTarget.batchName}</h3>
+            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+              This will archive/remove active batch schedules while ending current batch links:
+              <ul style={{ margin: '6px 0', paddingLeft: 18 }}>
+                <li>Active students linked: <strong>{deleteTarget.studentsCount}</strong></li>
+                <li>College items / Home plans: <strong>{deleteTarget.collegeItemsCount}</strong> / <strong>{deleteTarget.homePlansCount}</strong></li>
+                <li>Assessments ({deleteTarget.assessmentAttemptsCount} attempts) / Contests ({deleteTarget.contestSubmissionsCount} subs): <strong>{deleteTarget.assessmentsCount}</strong> / <strong>{deleteTarget.contestsCount}</strong></li>
+              </ul>
+            </div>
+            <div className="form-field">
+              <label>Type <code>{deleteTarget.batchName}</code> to confirm deletion</label>
+              <input
+                value={deleteConfirmName}
+                onChange={(e) => setDeleteConfirmName(e.target.value)}
+                placeholder={deleteTarget.batchName}
+                required
+              />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn-secondary" onClick={() => setDeleteTarget(null)}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="btn-primary"
+                style={{ background: '#b91c1c', borderColor: '#b91c1c' }}
+                disabled={
+                  deleteBatchMutation.isPending ||
+                  deleteConfirmName.trim().toLowerCase() !== deleteTarget.batchName.trim().toLowerCase()
+                }
+              >
+                {deleteBatchMutation.isPending ? 'Deleting...' : 'Confirm Delete Batch'}
+              </button>
             </div>
           </form>
         </div>

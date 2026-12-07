@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import type {
   GeneratedCodingProblemSpec,
   GeneratedMcqSpec,
@@ -12,6 +13,7 @@ export function validateCodingQuestionSpec(
   spec: GeneratedCodingProblemSpec,
   seenTitles: Set<string>,
   expectedTopicHint?: string | null,
+  seenSignatures?: Set<string>,
 ): string[] {
   const issues: string[] = [];
 
@@ -23,6 +25,14 @@ export function validateCodingQuestionSpec(
       issues.push(`Duplicate coding problem detected: "${spec.title}"`);
     }
     seenTitles.add(key);
+  }
+
+  if (seenSignatures && spec.blueprintKey) {
+    const sigKey = `${spec.blueprintKey}::${spec.difficulty}`;
+    if (seenSignatures.has(sigKey)) {
+      issues.push(`Repeated coding blueprint "${spec.blueprintKey}" (${spec.difficulty}) in same set`);
+    }
+    seenSignatures.add(sigKey);
   }
 
   if (!spec.description || spec.description.trim().length < 20) {
@@ -37,7 +47,6 @@ export function validateCodingQuestionSpec(
   if (!spec.topicName || spec.topicName.trim().length < 2) {
     issues.push(`Problem "${spec.title || 'unknown'}" has no associated topic`);
   } else if (expectedTopicHint && expectedTopicHint.trim().length >= 3) {
-    // Soft check: verify topic attribution exists
     if (!spec.description.trim() && !spec.topicName.trim()) {
       issues.push(`Problem "${spec.title}" is not aligned with topic "${expectedTopicHint}"`);
     }
@@ -68,6 +77,39 @@ export function validateCodingQuestionSpec(
   return issues;
 }
 
+/**
+ * Executes Python reference solution against every public & hidden test case (used in test verification & strict audit).
+ */
+export function verifyCodingReferenceSolutionRuntime(
+  spec: GeneratedCodingProblemSpec,
+  pythonCmd = 'python',
+): string[] {
+  const issues: string[] = [];
+  for (let i = 0; i < spec.testCases.length; i++) {
+    const tc = spec.testCases[i]!;
+    try {
+      const out = execFileSync(pythonCmd, ['-c', spec.referenceSolution], {
+        input: tc.inputData,
+        encoding: 'utf8',
+        timeout: 2500,
+      })
+        .replace(/\r\n/g, '\n')
+        .trim();
+      const expected = tc.expectedOutput.replace(/\r\n/g, '\n').trim();
+      if (out !== expected) {
+        issues.push(
+          `Reference output mismatch on "${spec.title}" case #${i + 1}: expected "${expected}", got "${out}"`,
+        );
+      }
+    } catch (err) {
+      issues.push(
+        `Reference execution error on "${spec.title}" case #${i + 1}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  return issues;
+}
+
 export function validateMcqBatchSpecs(
   mcqs: GeneratedMcqSpec[],
   expectedCount?: number,
@@ -78,6 +120,8 @@ export function validateMcqBatchSpecs(
   }
 
   const seenQuestions = new Set<string>();
+  const usedAnswerIndices = new Set<number>();
+
   for (let i = 0; i < mcqs.length; i++) {
     const m = mcqs[i]!;
     const qText = (m.questionText ?? '').trim();
@@ -100,12 +144,18 @@ export function validateMcqBatchSpecs(
       }
       if (m.correctOptionIndex < 0 || m.correctOptionIndex >= m.options.length) {
         issues.push(`MCQ #${i + 1} has an out-of-range correct option index`);
+      } else {
+        usedAnswerIndices.add(m.correctOptionIndex);
       }
     }
 
     if (!m.explanation || m.explanation.trim().length < 5) {
       issues.push(`MCQ #${i + 1} is missing an answer explanation`);
     }
+  }
+
+  if (mcqs.length >= 4 && usedAnswerIndices.size <= 1) {
+    issues.push('MCQ correct option indices are not distributed across answer choices');
   }
 
   return issues;

@@ -77,6 +77,9 @@ export default function StudentContestIdeScreen() {
         {detailQuery.data && (
           <>
             <MobileCard title={detailQuery.data.data.title}>
+              <Text style={{ fontSize: 11, color: '#92400e', backgroundColor: '#fef3c7', padding: 8, borderRadius: 6, marginBottom: 8 }}>
+                Proctored Mode: Fullscreen / anti-cheat enforcement is tracked on your account. Terminated attempts remain blocked until Administrator reset.
+              </Text>
               <View style={{ flexDirection: 'row', gap: 6, marginBottom: 8 }}>
                 <PrimaryButton
                   label={`Coding (${detailQuery.data.data.questions.length})`}
@@ -111,11 +114,29 @@ export default function StudentContestIdeScreen() {
             {sectionTab === 'mcqs' && (
               <MobileCard title="Part B: Conceptual MCQs">
                 {detailQuery.data.data.mcqSubmission && (
-                  <Text style={{ color: '#047857', fontWeight: '600' }}>
-                    Submitted: {detailQuery.data.data.mcqSubmission.correctCount}/
-                    {detailQuery.data.data.mcqSubmission.totalQuestions} (Score:{' '}
-                    {detailQuery.data.data.mcqSubmission.mcqScore})
-                  </Text>
+                  <View style={{ gap: 6 }}>
+                    <Text style={{ color: '#047857', fontWeight: '600' }}>
+                      Submitted: {detailQuery.data.data.mcqSubmission.correctCount}/
+                      {detailQuery.data.data.mcqSubmission.totalQuestions} (Score:{' '}
+                      {detailQuery.data.data.mcqSubmission.mcqScore})
+                    </Text>
+                    {!detailQuery.data.data.answersRevealed && (
+                      <Text style={{ color: '#92400e', fontSize: 12 }}>
+                        Correct answers and explanations remain hidden on contest day and unlock after the contest ends.
+                      </Text>
+                    )}
+                    {detailQuery.data.data.answersRevealed &&
+                      detailQuery.data.data.mcqSubmission.review?.map((r, rIdx) => (
+                        <View key={r.mcqId} style={{ backgroundColor: '#f8fafc', padding: 8, borderRadius: 6 }}>
+                          <Text style={{ fontWeight: '600', fontSize: 12 }}>
+                            Q{rIdx + 1}: {r.questionText} ({r.isCorrect ? 'Correct' : 'Incorrect'})
+                          </Text>
+                          {r.explanation && (
+                            <Text style={{ fontSize: 11, color: '#475569' }}>{r.explanation}</Text>
+                          )}
+                        </View>
+                      ))}
+                  </View>
                 )}
                 {(detailQuery.data.data.mcqs ?? []).map((m, idx) => (
                   <View key={m.id} style={{ borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 8, gap: 4 }}>

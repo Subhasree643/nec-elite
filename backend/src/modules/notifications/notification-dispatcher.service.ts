@@ -67,8 +67,8 @@ export async function dispatchScopedNotification(
   const res = await executeStatement(
     executor,
     `INSERT IGNORE INTO notifications
-      (batch_id, department_id, title, message, category, reference_type, reference_id, target_path, created_by_id, dedupe_key)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (batch_id, department_id, title, message, category, reference_type, reference_id, target_path, created_by_id, dedupe_key, dispatched_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
     [
       input.batchId,
       input.departmentId ?? null,
@@ -87,14 +87,14 @@ export async function dispatchScopedNotification(
   }
   const notificationId = Number(res.insertId);
 
-  const ph = recipientUserIds.map(() => '(?, ?)').join(', ');
+  const ph = recipientUserIds.map(() => "(?, ?, 'DELIVERED', NOW())").join(', ');
   const rParams: unknown[] = [];
   for (const uid of recipientUserIds) {
     rParams.push(notificationId, uid);
   }
   await executeStatement(
     executor,
-    `INSERT IGNORE INTO notification_recipients (notification_id, user_id) VALUES ${ph}`,
+    `INSERT IGNORE INTO notification_recipients (notification_id, user_id, delivery_status, delivered_at) VALUES ${ph}`,
     rParams,
   );
 

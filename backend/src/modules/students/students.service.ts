@@ -28,12 +28,13 @@ interface StudentRow extends RowDataPacket {
   roll_number: string;
   email: string;
   full_name: string;
+  avatar_data?: string | null;
   phone: string | null;
   department_id: number;
   department_code: string;
   batch_id: number | null;
   batch_name: string | null;
-  status: 'PENDING_APPROVAL' | 'ACTIVE' | 'INACTIVE' | 'LOCKED';
+  status: 'PENDING_APPROVAL' | 'ACTIVE' | 'INACTIVE';
   is_test_account: number;
   version: number;
   created_at: Date;
@@ -46,6 +47,7 @@ function mapStudentRow(r: StudentRow): StudentDto {
     rollNumber: r.roll_number,
     email: r.email,
     fullName: r.full_name,
+    avatarData: r.avatar_data ?? null,
     phone: r.phone,
     departmentId: Number(r.department_id),
     departmentCode: r.department_code,
@@ -124,7 +126,7 @@ export async function listStudents(user: RequestUser, rawQuery: unknown) {
 
   const rows = await queryRows<StudentRow>(
     pool,
-    `SELECT s.id, s.user_id, s.roll_number, u.email, u.full_name, s.phone,
+    `SELECT s.id, s.user_id, s.roll_number, u.email, u.full_name, u.avatar_data, s.phone,
             s.department_id, d.code AS department_code,
             sba.batch_id, b.name AS batch_name, u.status, u.is_test_account, s.version, s.created_at
      FROM students s
@@ -242,7 +244,7 @@ export async function createStudentWithBatch(
 
     const rows = await queryRows<StudentRow>(
       conn,
-      `SELECT s.id, s.user_id, s.roll_number, u.email, u.full_name, s.phone,
+      `SELECT s.id, s.user_id, s.roll_number, u.email, u.full_name, u.avatar_data, s.phone,
               s.department_id, d.code AS department_code,
               sba.batch_id, b.name AS batch_name, u.status, u.is_test_account, s.version, s.created_at
        FROM students s
@@ -337,7 +339,7 @@ export async function updateStudent(
     fullName?: string;
     phone?: string | null;
     batchId?: number;
-    status?: 'PENDING_APPROVAL' | 'ACTIVE' | 'INACTIVE' | 'LOCKED';
+    status?: 'PENDING_APPROVAL' | 'ACTIVE' | 'INACTIVE';
     version: number;
   },
   ipAddress: string | null,
@@ -366,11 +368,25 @@ export async function updateStudent(
       assertBatchScope(actor, body.batchId);
     }
 
-    const res = await executeStatement(
-      conn,
-      'UPDATE students SET phone = COALESCE(?, phone), version = version + 1 WHERE id = ? AND version = ?',
-      [body.phone === undefined ? null : body.phone, studentId, body.version],
-    );
+    const normalizedPhone =
+      body.phone === undefined
+        ? undefined
+        : body.phone && body.phone.trim().length > 0
+          ? body.phone.trim()
+          : null;
+
+    const res =
+      normalizedPhone !== undefined
+        ? await executeStatement(
+            conn,
+            'UPDATE students SET phone = ?, version = version + 1 WHERE id = ? AND version = ?',
+            [normalizedPhone, studentId, body.version],
+          )
+        : await executeStatement(
+            conn,
+            'UPDATE students SET version = version + 1 WHERE id = ? AND version = ?',
+            [studentId, body.version],
+          );
     if (res.affectedRows === 0) {
       throw new VersionConflictError('Student record was modified concurrently');
     }
@@ -426,7 +442,7 @@ export async function updateStudent(
 
     const rows = await queryRows<StudentRow>(
       conn,
-      `SELECT s.id, s.user_id, s.roll_number, u.email, u.full_name, s.phone,
+      `SELECT s.id, s.user_id, s.roll_number, u.email, u.full_name, u.avatar_data, s.phone,
               s.department_id, d.code AS department_code,
               sba.batch_id, b.name AS batch_name, u.status, u.is_test_account, s.version, s.created_at
        FROM students s
@@ -496,7 +512,7 @@ export async function updateStudentAccountStatus(
 
     const rows = await queryRows<StudentRow>(
       conn,
-      `SELECT s.id, s.user_id, s.roll_number, u.email, u.full_name, s.phone,
+      `SELECT s.id, s.user_id, s.roll_number, u.email, u.full_name, u.avatar_data, s.phone,
               s.department_id, d.code AS department_code,
               sba.batch_id, b.name AS batch_name, u.status, u.is_test_account, s.version, s.created_at
        FROM students s

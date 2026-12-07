@@ -134,7 +134,7 @@ export function StudentsScreen({ rolePrefix }: { rolePrefix: 'admin' | 'coordina
           <MobileCard key={s.id} title={s.fullName} subtitle={`${s.rollNumber} • ${s.email}`}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
               <Text style={{ color: '#475569', fontSize: 13 }}>
-                {s.departmentCode} • {s.batchName ?? 'Unassigned'}
+                {s.departmentCode} • {s.batchName ?? 'Unassigned'} {s.phone ? `• 📞 ${s.phone}` : ''}
               </Text>
               <View style={{ flexDirection: 'row', gap: 6 }}>
                 {s.isTestAccount && <MobileBadge value="TEST" />}

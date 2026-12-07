@@ -89,9 +89,19 @@ export function buildCalendarEntries(params: {
     if (explicitEnd && pastExplicitEnd && reachedMinWorking) {
       break;
     }
-    if (!explicitEnd && reachedMinWorking && i >= 6) {
-      // Finish through upcoming Sunday if close, or once minimum days met
-      if (dow === 0) break;
+    if (!explicitEnd && reachedMinWorking) {
+      // Append trailing Sunday contest slot if the final week ended on Mon..Sat, then stop without adding extra WORKING days
+      if (dow !== 0) {
+        const trailingSun = addUtcDays(cursor, 7 - dow);
+        out.push({
+          dateStr: fmtUtcDate(trailingSun),
+          dayType: 'SUNDAY',
+          academicDayNumber: null,
+          weekNumber,
+          label: `Sunday Weekly Contest — Week ${weekNumber}`,
+        });
+      }
+      break;
     }
 
     cursor = addUtcDays(cursor, 1);
@@ -254,8 +264,13 @@ export async function recalculateBatchCalendarInTx(
     includeSaturdays: boolean;
     holidayDates?: string[];
     workingDates?: string[];
+    autoUpdateEndDate?: boolean;
+    actorId?: number | null;
+    reason?: string;
+    previousStartDate?: string | null;
+    previousEndDate?: string | null;
   },
-): Promise<{ recalculatedDays: number }> {
+): Promise<{ recalculatedDays: number; effectiveEndDate: string | null }> {
   const existingCalRows = await queryRows<
     RowDataPacket & { calendar_date: Date | string; day_type: string; academic_day_number: number | null }
   >(
@@ -264,7 +279,7 @@ export async function recalculateBatchCalendarInTx(
     [batchId],
   );
   if (existingCalRows.length === 0) {
-    return { recalculatedDays: 0 };
+    return { recalculatedDays: 0, effectiveEndDate: options.endDate };
   }
 
   const maxExistingDay = existingCalRows.reduce(
@@ -282,12 +297,14 @@ export async function recalculateBatchCalendarInTx(
 
   const rebuilt = buildCalendarEntries({
     startDate: options.startDate,
-    endDate: options.endDate,
+    endDate: options.autoUpdateEndDate ? null : options.endDate,
     minWorkingDays: Math.max(1, maxExistingDay),
     includeSaturdays: options.includeSaturdays,
     holidayDates: holidaySet,
     workingOverrideDates: workingSet,
   });
+  const effectiveEndDate =
+    rebuilt.length > 0 ? rebuilt[rebuilt.length - 1]!.dateStr : options.endDate;
 
   await executeStatement(conn, 'DELETE FROM batch_academic_calendar WHERE batch_id = ?', [batchId]);
   const ph = rebuilt.map(() => '(?, ?, ?, ?, ?, ?)').join(', ');
@@ -318,7 +335,14 @@ export async function recalculateBatchCalendarInTx(
     calParams,
   );
 
-  // Sync scheduled_date on learning schedule items, home study plans & unattempted assessments cleanly
+  if (options.autoUpdateEndDate && effectiveEndDate) {
+    await executeStatement(conn, 'UPDATE batches SET end_date = ? WHERE id = ?', [
+      effectiveEndDate,
+      batchId,
+    ]);
+  }
+
+  // Sync scheduled_date on learning schedule items (except individually moved items? Wait: items moved to day N now live on day N's updated date), home study plans & unattempted assessments cleanly
   for (const [dayNum, newDate] of dayToDate.entries()) {
     await executeStatement(
       conn,
@@ -337,6 +361,20 @@ export async function recalculateBatchCalendarInTx(
        WHERE a.batch_id = ? AND a.academic_day_number = ?
          AND NOT EXISTS (SELECT 1 FROM assessment_attempts aa WHERE aa.assessment_id = a.id)`,
       [newDate, batchId, dayNum],
+    );
+  }
+
+  // Also sync any SATURDAY_APTITUDE / MONTHLY_APTITUDE_MOCK sitting on a calendar Saturday directly by weekNumber when available
+  const satEntries = rebuilt.filter((r) => parseUtcDateStr(r.dateStr).getUTCDay() === 6);
+  for (const sat of satEntries) {
+    await executeStatement(
+      conn,
+      `UPDATE assessments a
+       SET a.scheduled_date = ?
+       WHERE a.batch_id = ? AND a.assessment_kind = 'SATURDAY_APTITUDE'
+         AND a.title LIKE ?
+         AND NOT EXISTS (SELECT 1 FROM assessment_attempts aa WHERE aa.assessment_id = a.id)`,
+      [sat.dateStr, batchId, `%Week ${sat.weekNumber}%`],
     );
   }
 
@@ -365,5 +403,32 @@ export async function recalculateBatchCalendarInTx(
     );
   }
 
-  return { recalculatedDays: rebuilt.length };
+  if (options.actorId) {
+    await executeStatement(
+      conn,
+      `INSERT INTO schedule_item_change_history
+        (batch_id, entity_kind, entity_id, academic_day_number, action_type, previous_value_json, new_value_json, changed_by_id, reason)
+       VALUES (?, 'BATCH_SCHEDULE', ?, NULL, 'BATCH_CALENDAR_RECALCULATED', ?, ?, ?, ?)`,
+      [
+        batchId,
+        batchId,
+        JSON.stringify({
+          startDate: options.previousStartDate ?? null,
+          endDate: options.previousEndDate ?? null,
+          totalAcademicDays: maxExistingDay,
+        }),
+        JSON.stringify({
+          startDate: options.startDate,
+          endDate: effectiveEndDate,
+          includeSaturdays: options.includeSaturdays,
+          timezone: options.timezone,
+          recalculatedDays: rebuilt.length,
+        }),
+        options.actorId,
+        options.reason || 'Batch academic calendar dates updated and schedule recalculated',
+      ],
+    );
+  }
+
+  return { recalculatedDays: rebuilt.length, effectiveEndDate };
 }

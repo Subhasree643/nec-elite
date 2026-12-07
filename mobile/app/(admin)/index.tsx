@@ -12,20 +12,21 @@ export default function AdminDashboardScreen() {
   const [notifTime, setNotifTime] = useState('00:00');
   const [notifTz, setNotifTz] = useState('Asia/Kolkata');
   const [notice, setNotice] = useState<string | null>(null);
+  const [selectedBatchId, setSelectedBatchId] = useState<number | undefined>();
 
   const dashQuery = useQuery({
-    queryKey: ['mobile-admin-dash'],
-    queryFn: () => mobileApiClient.getAdminDashboard(),
+    queryKey: ['mobile-admin-dash', selectedBatchId ?? 'ALL'],
+    queryFn: () => mobileApiClient.getAdminDashboard(selectedBatchId),
   });
 
   const batchesQuery = useQuery({
     queryKey: ['mobile-admin-batches-chart'],
-    queryFn: () => mobileApiClient.listBatches('admin', { page: 1, limit: 10 }),
+    queryFn: () => mobileApiClient.listBatches('admin', { page: 1, limit: 20 }),
   });
 
   const reportsQuery = useQuery({
-    queryKey: ['mobile-admin-reports'],
-    queryFn: () => mobileApiClient.getBatchReports('admin'),
+    queryKey: ['mobile-admin-reports', selectedBatchId ?? 'ALL'],
+    queryFn: () => mobileApiClient.getBatchReports('admin', selectedBatchId),
   });
 
   const settingsQuery = useQuery({
@@ -59,7 +60,7 @@ export default function AdminDashboardScreen() {
       setNotice(`Dispatched ${res.data.sentNotifications} notification(s) to ${res.data.recipientsCount} recipient(s).`),
   });
 
-  const stats = (dashQuery.data?.data ?? {}) as Record<string, number>;
+  const stats = dashQuery.data?.data;
 
   return (
     <ScreenScroll
@@ -71,6 +72,21 @@ export default function AdminDashboardScreen() {
       }}
     >
       <MobileCard title={`Welcome, ${user?.fullName}`} subtitle="Platform Admin">
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+          <PrimaryButton
+            label="All Batches"
+            variant={selectedBatchId === undefined ? 'primary' : 'secondary'}
+            onPress={() => setSelectedBatchId(undefined)}
+          />
+          {(batchesQuery.data?.data ?? []).map((b) => (
+            <PrimaryButton
+              key={b.id}
+              label={b.name}
+              variant={selectedBatchId === b.id ? 'primary' : 'secondary'}
+              onPress={() => setSelectedBatchId(b.id)}
+            />
+          ))}
+        </View>
         <PrimaryButton label="Sign Out" variant="secondary" onPress={() => void logout()} />
       </MobileCard>
 
@@ -83,13 +99,37 @@ export default function AdminDashboardScreen() {
       <MobileStateView loading={dashQuery.isLoading} error={dashQuery.error}>
         <MobileKpiGrid
           items={[
-            { label: 'Total Students', value: stats.totalStudents ?? 0 },
-            { label: 'Coordinators', value: stats.totalCoordinators ?? 0 },
-            { label: 'Active Batches', value: stats.totalBatches ?? 0 },
-            { label: 'Submissions', value: stats.totalSubmissions ?? 0 },
+            { label: 'Students (Active)', value: `${stats?.studentsActive ?? 0}/${stats?.students ?? 0}` },
+            { label: 'Pending / Inactive', value: `${stats?.studentsPending ?? 0}/${stats?.studentsInactive ?? 0}` },
+            { label: 'Coordinators (Act)', value: `${stats?.coordinatorsActive ?? 0}/${stats?.coordinators ?? 0}` },
+            { label: 'Today Activities', value: stats?.todayScheduledActivities ?? 0 },
+            { label: 'Pending Approvals', value: stats?.pendingScheduleApprovals ?? 0 },
+            { label: 'Assess Avg %', value: `${stats?.assessmentPerformanceSummary?.averagePercentScore ?? 0}%` },
           ]}
         />
       </MobileStateView>
+
+      {(stats?.departmentDistribution?.length ?? 0) > 0 && (
+        <MobileCard title="Department-Wise Student Distribution">
+          <MobileBarChart
+            barColor="#7c3aed"
+            data={(stats?.departmentDistribution ?? []).map((d) => ({
+              label: d.departmentCode,
+              value: d.studentCount,
+            }))}
+          />
+        </MobileCard>
+      )}
+
+      {(stats?.weeklyContestStatuses?.length ?? 0) > 0 && (
+        <MobileCard title="Weekly Contest Status">
+          {stats!.weeklyContestStatuses.map((c) => (
+            <Text key={c.id} style={{ fontSize: 12 }}>
+              • {c.title} ({c.batchName}) — {c.status} • {c.participantsCount} participants
+            </Text>
+          ))}
+        </MobileCard>
+      )}
 
       <MobileCard
         title="Configurable Daily Notification Time"

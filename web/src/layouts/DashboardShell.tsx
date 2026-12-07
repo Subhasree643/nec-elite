@@ -39,6 +39,7 @@ const NAV_BY_ROLE: Record<string, NavItem[]> = {
     { to: '/admin/contests', label: 'Weekly Contests', icon: <Trophy size={17} /> },
     { to: '/admin/invigilation', label: 'Invigilator Monitor', icon: <Camera size={17} /> },
     { to: '/admin/login-activity', label: 'Student Login Activity', icon: <Activity size={17} /> },
+    { to: '/admin/profile', label: 'Profile', icon: <User size={17} /> },
   ],
   [ROLES.COORDINATOR]: [
     { to: '/coordinator/dashboard', label: 'Dashboard', icon: <LayoutDashboard size={17} /> },
@@ -171,25 +172,34 @@ export function DashboardShell() {
       </aside>
       <div className="main-area">
         <header className="navbar">
-          <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {user?.avatarData && (
+              <img
+                src={user.avatarData}
+                alt={user.fullName}
+                style={{ width: 30, height: 30, borderRadius: '50%', objectFit: 'cover' }}
+              />
+            )}
             <strong>{user?.fullName}</strong>{' '}
-            <span className="badge badge-info" style={{ marginLeft: 8 }}>
+            <span className="badge badge-info" style={{ marginLeft: 4 }}>
               {user?.role}
             </span>
           </div>
           <div className="filter-group" style={{ gap: 10 }}>
             <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>{user?.email}</span>
-            <button
-              type="button"
-              className="btn-secondary btn-sm"
-              onClick={() => {
-                setPwdError(null);
-                setPwdSuccess(null);
-                setShowPwdModal(true);
-              }}
-            >
-              <KeyRound size={14} /> Change Password
-            </button>
+            {user?.role === ROLES.COORDINATOR && (
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                onClick={() => {
+                  setPwdError(null);
+                  setPwdSuccess(null);
+                  setShowPwdModal(true);
+                }}
+              >
+                <KeyRound size={14} /> Change Password
+              </button>
+            )}
           </div>
         </header>
         <main className="page-content">

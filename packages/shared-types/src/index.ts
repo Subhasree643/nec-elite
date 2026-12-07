@@ -51,12 +51,14 @@ export interface AuthUser {
   id: number;
   email: string;
   fullName: string;
+  avatarData?: string | null;
   role: UserRole;
   status: UserStatus;
   mustChangePassword?: boolean;
   isTestAccount?: boolean;
   studentId?: number | null;
   rollNumber?: string | null;
+  phone?: string | null;
   batchId?: number | null;
   assignedBatchIds?: number[];
 }
@@ -128,6 +130,55 @@ export interface BatchEditImpactDto {
   warnings: string[];
 }
 
+export interface BatchDeleteImpactDto {
+  batchId: number;
+  batchName: string;
+  studentsCount: number;
+  coordinatorsCount: number;
+  collegeItemsCount: number;
+  homePlansCount: number;
+  assessmentsCount: number;
+  assessmentAttemptsCount: number;
+  contestsCount: number;
+  contestSubmissionsCount: number;
+}
+
+export interface StudentElectiveRegistrationDto {
+  id: number;
+  batchId: number;
+  studentId: number;
+  courseCode: string;
+  courseName?: string;
+  daysLabel?: string;
+  status: 'REGISTERED' | 'DROPPED';
+  source: 'EXCEL_IMPORT' | 'ADMIN_ASSIGNED' | 'STUDENT_SELECTED';
+  createdAt: string;
+}
+
+export interface DailyAptitudeQuizDto {
+  academicDayNumber: number;
+  weekNumber: number;
+  topicName: string;
+  subtopicName: string;
+  mcqs: McqQuestionDto[];
+  attempt: {
+    id: number;
+    answers: Record<string, number>;
+    correctCount: number;
+    totalQuestions: number;
+    scorePercent: number;
+    submittedAt: string;
+  } | null;
+  review?: Array<{
+    mcqId: number;
+    questionText: string;
+    selectedOption: number | null;
+    correctOptionIndex: number;
+    isCorrect: boolean;
+    explanation: string;
+  }>;
+}
+
 export interface DailyNotificationSettingsDto {
   dailyNotificationTime: string;
   defaultTimezone: string;
@@ -149,6 +200,7 @@ export interface StudentDto {
   rollNumber: string;
   email: string;
   fullName: string;
+  avatarData?: string | null;
   phone: string | null;
   departmentId: number;
   departmentCode: string;
@@ -453,6 +505,13 @@ export interface ResourceLinkDto {
   difficultyHint?: string;
 }
 
+export interface CollegeScheduleItemDetailsDto {
+  learningObjectives: string[];
+  syllabusContext: string;
+  expectedOutcome: string;
+  practiceBreakdown: string[];
+}
+
 export interface CollegeScheduleItemDto {
   id: number;
   batchId: number;
@@ -467,6 +526,7 @@ export interface CollegeScheduleItemDto {
   itemType: string;
   title: string;
   description: string | null;
+  details?: CollegeScheduleItemDetailsDto | null;
   resources: ResourceLinkDto[];
   topics: string[];
   isSystemGenerated: boolean;
@@ -521,6 +581,10 @@ export interface AssessmentAttemptSummaryDto {
   maxScore: number;
   percentScore: number;
   passed: boolean;
+  isBlocked?: boolean;
+  blockedReason?: string | null;
+  blockedAt?: string | null;
+  attemptStatus?: 'IN_PROGRESS' | 'SUBMITTED' | 'TERMINATED_BLOCKED';
   submittedAt: string;
 }
 
@@ -551,15 +615,27 @@ export interface AssessmentSummaryDto {
 }
 
 export interface AssessmentDetailDto extends AssessmentSummaryDto {
+  accessState: 'OPEN_TODAY' | 'PAST_READ_ONLY' | 'LOCKED_FUTURE';
+  canAttempt: boolean;
+  canSubmit: boolean;
+  isReadOnly: boolean;
+  answersRevealed: boolean;
+  answersRevealDate: string;
   mcqs: McqQuestionDto[];
   codingQuestions: StudentContestQuestionDto[];
+  submittedCodingAnswers?: Array<{
+    questionId: number;
+    language: ProgrammingLanguage;
+    sourceCode: string;
+  }>;
+  submittedMcqAnswers?: Record<string, number>;
   mcqReview?: Array<{
     mcqId: number;
     questionText: string;
     selectedOption: number | null;
-    correctOptionIndex: number;
-    isCorrect: boolean;
-    explanation: string;
+    correctOptionIndex?: number;
+    isCorrect?: boolean;
+    explanation?: string;
   }>;
 }
 
@@ -651,11 +727,22 @@ export interface ContestDto {
 export interface ContestDetailForStudentDto extends ContestDto {
   questions: StudentContestQuestionDto[];
   mcqs?: McqQuestionDto[];
+  answersRevealed?: boolean;
+  answersRevealAt?: string | null;
   mcqSubmission?: {
     correctCount: number;
     totalQuestions: number;
     mcqScore: number;
     submittedAt: string;
+    selectedAnswers?: Record<string, number>;
+    review?: Array<{
+      mcqId: number;
+      questionText: string;
+      selectedOption: number | null;
+      correctOptionIndex?: number;
+      isCorrect?: boolean;
+      explanation?: string;
+    }>;
   } | null;
 }
 
@@ -698,8 +785,134 @@ export interface TopicMetricDto {
   topicName: string;
   attemptedCount: number;
   solvedCount: number;
+  assessmentAttempts?: number;
+  roadmapCompletedCount?: number;
+  studyMinutes?: number;
   accuracyPercent: number;
   isWeakTopic: boolean;
+  isStrongTopic?: boolean;
+}
+
+export interface AiPracticeRecommendationItemDto {
+  id: string;
+  title: string;
+  topicName: string;
+  sourceType: 'CONCEPT' | 'CODING_PROBLEM' | 'ASSESSMENT' | 'APTITUDE';
+  reason: string;
+  url?: string | null;
+  linkAvailable?: boolean;
+}
+
+export interface AiPracticeRecommendationsDto {
+  studentId: number;
+  summary: string;
+  weakTopics: TopicMetricDto[];
+  strongTopics: TopicMetricDto[];
+  studyMinutesLast7Days: number;
+  completedRoadmapTasks: number;
+  averageAssessmentPercent: number | null;
+  recommendedPracticeItems: AiPracticeRecommendationItemDto[];
+  recommendedQuestions: Array<{
+    id: number;
+    title: string;
+    difficulty: QuestionDifficulty;
+    topicName: string;
+  }>;
+}
+
+export interface AdminDashboardSummaryDto {
+  departments: number;
+  batches: number;
+  coordinators: number;
+  coordinatorsActive: number;
+  coordinatorsInactive: number;
+  students: number;
+  studentsActive: number;
+  studentsPending: number;
+  studentsInactive: number;
+  questionsApproved: number;
+  questionsPending: number;
+  contests: number;
+  contestsPublished: number;
+  contestsPendingApproval: number;
+  pendingScheduleApprovals: number;
+  todayScheduledActivities: number;
+  upcomingAssessmentsCount: number;
+  activeLoginSessions48h: number;
+  selectedBatchId?: number | null;
+  selectedBatchName?: string | null;
+  assessmentPerformanceSummary: {
+    totalAttempts: number;
+    passedCount: number;
+    averagePercentScore: number;
+  };
+  departmentDistribution: Array<{
+    departmentId: number;
+    departmentCode: string;
+    departmentName: string;
+    studentCount: number;
+  }>;
+  batchDistribution: Array<{
+    batchId: number;
+    batchName: string;
+    academicYear: string;
+    studentCount: number;
+    scheduleApprovalStatus: ScheduleApprovalStatus;
+  }>;
+  upcomingAssessments: Array<{
+    id: number;
+    title: string;
+    assessmentKind: string;
+    batchName: string;
+    departmentCode: string | null;
+    scheduledDate: string;
+  }>;
+  weeklyContestStatuses: Array<{
+    id: number;
+    title: string;
+    batchName: string;
+    weekNumber: number | null;
+    status: ContestStatus;
+    startTime: string;
+    participantsCount: number;
+  }>;
+}
+
+export interface AdminContestLeaderboardEntryDto {
+  rank: number;
+  contestId: number;
+  contestTitle: string;
+  weekNumber: number | null;
+  batchId: number;
+  batchName: string;
+  studentId: number;
+  rollNumber: string;
+  fullName: string;
+  departmentCode: string;
+  codingScore: number;
+  mcqScore: number;
+  totalScore: number;
+  solvedCount: number;
+  submissionStatus: 'SUBMITTED_BOTH' | 'CODING_ONLY' | 'MCQ_ONLY' | 'NO_SUBMISSION';
+  lastActivityAt: string | null;
+  previousWeekTotalScore: number | null;
+  scoreDeltaFromPreviousWeek: number | null;
+}
+
+export interface AdminNotificationLogDto {
+  id: number;
+  batchId: number | null;
+  batchName: string | null;
+  departmentCode: string | null;
+  title: string;
+  message: string;
+  category: string;
+  scheduledFor: string | null;
+  dispatchedAt: string | null;
+  createdAt: string;
+  recipientCount: number;
+  deliveredCount: number;
+  readCount: number;
 }
 
 export interface BadgeDto {
@@ -724,6 +937,8 @@ export interface NotificationDto {
   referenceType?: string | null;
   referenceId?: number | null;
   targetPath?: string | null;
+  deliveryStatus?: 'QUEUED' | 'DELIVERED';
+  deliveredAt?: string | null;
   isRead: boolean;
   readAt: string | null;
   createdAt: string;
@@ -783,8 +998,14 @@ export interface ProctoringSessionDto {
   latestSnapshotBase64: string | null;
   tabSwitchCount: number;
   copyPasteCount: number;
+  fullscreenExitCount?: number;
   violationCount: number;
   flaggedForReview: boolean;
+  isTerminated?: boolean;
+  terminatedReason?: string | null;
+  terminatedAt?: string | null;
+  resetAt?: string | null;
+  resetReason?: string | null;
   startedAt: string;
   lastHeartbeatAt: string;
   endedAt: string | null;

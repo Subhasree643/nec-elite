@@ -4,7 +4,9 @@ import { ROLES } from '@nec-elite/constants';
 import {
   addCollegeScheduleItemSchema,
   approvePendingStudentsSchema,
+  assignStudentElectivesSchema,
   batchScheduleApprovalSchema,
+  bulkAssignElectivesSchema,
   contestApprovalSchema,
   createActivitySchema,
   createStudentSchema,
@@ -40,6 +42,11 @@ import {
   listStudents,
   updateStudent,
 } from '../students/students.service';
+import {
+  assignStudentElectives,
+  bulkAssignElectives,
+  listStudentElectives,
+} from '../study-plan/electives.service';
 import {
   addCollegeScheduleItem,
   approveAndPublishBatchSchedule,
@@ -133,6 +140,41 @@ coordinatorRouter.post(
   validateBody(approvePendingStudentsSchema),
   asyncHandler(async (req, res) => {
     const data = await approvePendingStudents(req.user!, req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+coordinatorRouter.get(
+  '/students/:studentId/electives',
+  asyncHandler(async (req, res) => {
+    const data = await listStudentElectives(req.user!, Number(req.params.studentId));
+    res.json({ success: true, data });
+  }),
+);
+
+coordinatorRouter.put(
+  '/students/:studentId/electives',
+  validateBody(assignStudentElectivesSchema),
+  asyncHandler(async (req, res) => {
+    const data = await assignStudentElectives(
+      req.user!,
+      Number(req.params.studentId),
+      (req.body as { courseCodes: string[] }).courseCodes,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+coordinatorRouter.post(
+  '/students/electives/bulk',
+  validateBody(bulkAssignElectivesSchema),
+  asyncHandler(async (req, res) => {
+    const data = await bulkAssignElectives(
+      req.user!,
+      req.body as { batchId: number; studentIds: number[]; courseCodes: string[] },
+      req.ip ?? null,
+    );
     res.json({ success: true, data });
   }),
 );

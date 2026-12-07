@@ -1,6 +1,10 @@
 import type {
+  AdminContestLeaderboardEntryDto,
+  AdminDashboardSummaryDto,
   AdminFeedbackDto,
+  AdminNotificationLogDto,
   AdminQuestionDto,
+  AiPracticeRecommendationsDto,
   ApiErrorResponse,
   ApiSuccessResponse,
   AssessmentDetailDto,
@@ -9,12 +13,14 @@ import type {
   AuthTokens,
   AuthUser,
   BadgeDto,
+  BatchDeleteImpactDto,
   BatchDto,
   BatchEditImpactDto,
   CollegeScheduleItemDto,
   ContestDetailForStudentDto,
   ContestDto,
   CoordinatorDto,
+  DailyAptitudeQuizDto,
   DailyNotificationSettingsDto,
   DepartmentDto,
   ExcelCommitResponse,
@@ -36,6 +42,7 @@ import type {
   ScheduleChangeHistoryDto,
   StudentCreatedResponseDto,
   StudentDto,
+  StudentElectiveRegistrationDto,
   StudentLoginActivitySessionDto,
   StudentRoadmapMetaDto,
   StudentStreakDto,
@@ -219,6 +226,23 @@ export class NecEliteApiClient {
     return this.request<ApiSuccessResponse<AuthUser>>('/api/v1/auth/me');
   }
 
+  updateMyProfile(body: {
+    fullName?: string;
+    phone?: string | null;
+    avatarData?: string | null;
+  }) {
+    return this.request<ApiSuccessResponse<AuthUser>>('/api/v1/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
+  removeMyAvatar() {
+    return this.request<ApiSuccessResponse<AuthUser>>('/api/v1/auth/profile/avatar', {
+      method: 'DELETE',
+    });
+  }
+
   changePassword(currentPassword: string, newPassword: string) {
     return this.request<ApiSuccessResponse<{ changed: boolean }>>('/api/v1/auth/change-password', {
       method: 'POST',
@@ -271,15 +295,17 @@ export class NecEliteApiClient {
   }
 
   // Admin: Academic, Coordinators, Students
-  getAdminDashboard() {
-    return this.request<ApiSuccessResponse<Record<string, unknown>>>('/api/v1/admin/dashboard');
+  getAdminDashboard(batchId?: number) {
+    return this.request<ApiSuccessResponse<AdminDashboardSummaryDto>>(
+      `/api/v1/admin/dashboard${toQueryString(batchId ? { batchId } : undefined)}`,
+    );
   }
 
   getCoordinatorDashboard() {
     return this.request<ApiSuccessResponse<Record<string, number>>>('/api/v1/coordinator/dashboard');
   }
 
-  getBatchReports(rolePrefix: 'admin' | 'coordinator') {
+  getBatchReports(rolePrefix: 'admin' | 'coordinator', batchId?: number) {
     return this.request<
       ApiSuccessResponse<
         Array<{
@@ -290,7 +316,7 @@ export class NecEliteApiClient {
           averageScore: number | null;
         }>
       >
-    >(`/api/v1/${rolePrefix}/reports`);
+    >(`/api/v1/${rolePrefix}/reports${toQueryString(batchId ? { batchId } : undefined)}`);
   }
 
   listDepartments(params?: PaginationParams) {
@@ -354,6 +380,55 @@ export class NecEliteApiClient {
     });
   }
 
+  previewBatchDeleteImpact(id: number) {
+    return this.request<ApiSuccessResponse<BatchDeleteImpactDto>>(
+      `/api/v1/admin/batches/${id}/delete-impact`,
+    );
+  }
+
+  deleteBatch(id: number, confirmBatchName: string) {
+    return this.request<ApiSuccessResponse<{ deleted: boolean; batchId: number }>>(
+      `/api/v1/admin/batches/${id}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ confirmBatchName }),
+      },
+    );
+  }
+
+  listStudentElectives(rolePrefix: 'admin' | 'coordinator', studentId: number) {
+    return this.request<ApiSuccessResponse<StudentElectiveRegistrationDto[]>>(
+      `/api/v1/${rolePrefix}/students/${studentId}/electives`,
+    );
+  }
+
+  assignStudentElectives(
+    rolePrefix: 'admin' | 'coordinator',
+    studentId: number,
+    courseCodes: string[],
+  ) {
+    return this.request<ApiSuccessResponse<StudentElectiveRegistrationDto[]>>(
+      `/api/v1/${rolePrefix}/students/${studentId}/electives`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ courseCodes }),
+      },
+    );
+  }
+
+  bulkAssignElectives(
+    rolePrefix: 'admin' | 'coordinator',
+    body: { batchId: number; studentIds: number[]; courseCodes: string[] },
+  ) {
+    return this.request<ApiSuccessResponse<{ updatedCount: number }>>(
+      `/api/v1/${rolePrefix}/students/electives/bulk`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
   getNotificationSettings(batchId?: number) {
     return this.request<ApiSuccessResponse<DailyNotificationSettingsDto>>(
       `/api/v1/admin/settings/notifications${toQueryString({ batchId })}`,
@@ -404,7 +479,7 @@ export class NecEliteApiClient {
 
   updateCoordinator(
     id: number,
-    body: { fullName?: string; status?: 'ACTIVE' | 'INACTIVE' | 'LOCKED'; batchIds?: number[] },
+    body: { fullName?: string; status?: 'ACTIVE' | 'INACTIVE'; batchIds?: number[] },
   ) {
     return this.request<ApiSuccessResponse<{ updated: boolean }>>(`/api/v1/admin/coordinators/${id}`, {
       method: 'PATCH',
@@ -1085,19 +1160,68 @@ export class NecEliteApiClient {
     );
   }
 
+  getAdminContestLeaderboard(params?: {
+    contestId?: number;
+    batchId?: number;
+    departmentId?: number;
+    weekNumber?: number;
+  }) {
+    return this.request<
+      ApiSuccessResponse<{
+        entries: AdminContestLeaderboardEntryDto[];
+        contests: ContestDto[];
+      }>
+    >(`/api/v1/admin/contests/leaderboard${toQueryString(params as Record<string, unknown>)}`);
+  }
+
+  resetStudentAssessmentAttempt(assessmentId: number, studentId: number, reason: string) {
+    return this.request<ApiSuccessResponse<{ reset: boolean }>>(
+      `/api/v1/admin/assessments/${assessmentId}/students/${studentId}/reset-attempt`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      },
+    );
+  }
+
+  resetStudentContestLock(contestId: number, studentId: number, reason: string) {
+    return this.request<ApiSuccessResponse<{ reset: boolean }>>(
+      `/api/v1/admin/contests/${contestId}/students/${studentId}/reset-lock`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      },
+    );
+  }
+
+  listAdminNotificationHistory(params?: PaginationParams) {
+    return this.request<PaginatedResponse<AdminNotificationLogDto>>(
+      `/api/v1/admin/notifications/history${toQueryString(params as Record<string, unknown>)}`,
+    );
+  }
+
   getStudentAnalytics() {
     return this.request<
       ApiSuccessResponse<{
         topics: TopicMetricDto[];
         weakTopics: TopicMetricDto[];
+        strongTopics: TopicMetricDto[];
         badges: BadgeDto[];
         streak: StudentStreakDto;
+        overview: {
+          averageAssessmentPercent: number | null;
+          totalAssessmentsCompleted: number;
+          totalCodingSubmissions: number;
+          acceptedCodingSubmissions: number;
+          completedRoadmapTasks: number;
+          studyMinutes48hOrTotal: number;
+        };
       }>
     >('/api/v1/student/analytics/topics');
   }
 
   getAiPracticeRecommendations() {
-    return this.request<ApiSuccessResponse<Record<string, unknown>>>('/api/v1/student/practice/ai');
+    return this.request<ApiSuccessResponse<AiPracticeRecommendationsDto>>('/api/v1/student/practice/ai');
   }
 
   // Notifications
@@ -1203,7 +1327,10 @@ export class NecEliteApiClient {
         violationCount: number;
         tabSwitchCount: number;
         copyPasteCount: number;
+        fullscreenExitCount: number;
         flaggedForReview: boolean;
+        isTerminated: boolean;
+        terminatedReason: string | null;
         warningMessage: string | null;
       }>
     >(`/api/v1/student/proctoring/session/${sessionId}/event`, {
@@ -1256,6 +1383,52 @@ export class NecEliteApiClient {
       {
         method: 'POST',
         body: JSON.stringify(targetDate ? { targetDate } : {}),
+      },
+    );
+  }
+
+  getMyElectives() {
+    return this.request<ApiSuccessResponse<{ availableCodes: Array<{ code: string; name: string; daysLabel: string }>; registrations: StudentElectiveRegistrationDto[] }>>(
+      '/api/v1/student/electives',
+    );
+  }
+
+  updateMyElectives(courseCodes: string[]) {
+    return this.request<ApiSuccessResponse<StudentElectiveRegistrationDto[]>>(
+      '/api/v1/student/electives',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ courseCodes }),
+      },
+    );
+  }
+
+  recordAssessmentQuestionOpen(
+    assessmentId: number,
+    questionKind: 'MCQ' | 'CODING',
+    questionId: number,
+  ) {
+    return this.request<ApiSuccessResponse<{ recorded: boolean }>>(
+      `/api/v1/student/assessments/${assessmentId}/open-question`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ questionKind, questionId }),
+      },
+    );
+  }
+
+  getDailyAptitudeQuiz(academicDay: number) {
+    return this.request<ApiSuccessResponse<DailyAptitudeQuizDto>>(
+      `/api/v1/student/aptitude/day/${academicDay}`,
+    );
+  }
+
+  submitDailyAptitudeQuiz(academicDay: number, answers: Record<string, number>) {
+    return this.request<ApiSuccessResponse<DailyAptitudeQuizDto>>(
+      `/api/v1/student/aptitude/day/${academicDay}/submit`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ answers }),
       },
     );
   }

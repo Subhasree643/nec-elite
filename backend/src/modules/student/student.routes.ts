@@ -2,14 +2,17 @@ import { Router } from 'express';
 import { RowDataPacket } from 'mysql2/promise';
 import { ROLES } from '@nec-elite/constants';
 import {
+  assignStudentElectivesSchema,
   proctoringEventSchema,
   proctoringSnapshotSchema,
   proctoringStartSchema,
+  recordAssessmentQuestionOpenSchema,
   studentHeartbeatSchema,
   studentSelfProfileUpdateSchema,
   submitAssessmentSchema,
   submitCodeSchema,
   submitContestMcqSchema,
+  submitDailyAptitudeSchema,
   updateStudyTaskStatusSchema,
 } from '@nec-elite/validation';
 import { executeStatement, getPool, queryRows, withTransaction } from '../../db/pool';
@@ -30,6 +33,7 @@ import {
 import {
   getStudentAssessmentDetail,
   listStudentAssessments,
+  recordAssessmentQuestionOpen,
   submitStudentAssessment,
 } from '../assessments/assessments.service';
 import {
@@ -38,11 +42,14 @@ import {
   submitContestMcqs,
 } from '../contests/contests.service';
 import {
+  getDailyAptitudeQuiz,
   getStudentCollegeSchedule,
   getStudentHomeStudyPlan,
+  submitDailyAptitudeQuiz,
   toggleCollegeTaskProgress,
   toggleHomeStudyTaskProgress,
 } from '../study-plan/student-schedules.service';
+import { getMyElectives, updateMyElectives } from '../study-plan/electives.service';
 import {
   getStudentRoadmapControl,
   listStudentStudyPlan,
@@ -227,10 +234,60 @@ studentRouter.get(
 );
 
 studentRouter.post(
+  '/assessments/:assessmentId/open-question',
+  validateBody(recordAssessmentQuestionOpenSchema),
+  asyncHandler(async (req, res) => {
+    const data = await recordAssessmentQuestionOpen(
+      req.user!,
+      Number(req.params.assessmentId),
+      req.body as { questionKind: 'MCQ' | 'CODING'; questionId: number },
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+studentRouter.post(
   '/assessments/:assessmentId/submit',
   validateBody(submitAssessmentSchema),
   asyncHandler(async (req, res) => {
     const data = await submitStudentAssessment(req.user!, Number(req.params.assessmentId), req.body);
+    res.status(201).json({ success: true, data });
+  }),
+);
+
+// Student Electives (Days 54-66)
+studentRouter.get(
+  '/electives',
+  asyncHandler(async (req, res) => {
+    const data = await getMyElectives(req.user!);
+    res.json({ success: true, data });
+  }),
+);
+
+studentRouter.put(
+  '/electives',
+  validateBody(assignStudentElectivesSchema),
+  asyncHandler(async (req, res) => {
+    const data = await updateMyElectives(req.user!, (req.body as { courseCodes: string[] }).courseCodes);
+    res.json({ success: true, data });
+  }),
+);
+
+// Daily 10-Question Aptitude Drill Practice & Scoring
+studentRouter.get(
+  '/aptitude/day/:academicDay',
+  asyncHandler(async (req, res) => {
+    const data = await getDailyAptitudeQuiz(req.user!, Number(req.params.academicDay));
+    res.json({ success: true, data });
+  }),
+);
+
+studentRouter.post(
+  '/aptitude/day/:academicDay/submit',
+  validateBody(submitDailyAptitudeSchema),
+  asyncHandler(async (req, res) => {
+    const { answers } = req.body as { answers: Record<string, number> };
+    const data = await submitDailyAptitudeQuiz(req.user!, Number(req.params.academicDay), answers);
     res.status(201).json({ success: true, data });
   }),
 );
@@ -359,7 +416,7 @@ studentRouter.get(
   asyncHandler(async (req, res) => {
     const rows = await queryRows<RowDataPacket>(
       getPool(),
-      `SELECT s.id, s.roll_number, u.email, u.full_name, s.phone, d.code AS department_code,
+      `SELECT s.id, s.roll_number, u.email, u.full_name, u.avatar_data, s.phone, d.code AS department_code,
               d.name AS department_name, b.name AS batch_name
        FROM students s
        INNER JOIN users u ON u.id = s.user_id
@@ -389,8 +446,9 @@ studentRouter.patch(
         ]);
       }
       if (phone !== undefined) {
+        const normalizedPhone = phone && phone.trim().length > 0 ? phone.trim() : null;
         await executeStatement(conn, 'UPDATE students SET phone = ? WHERE user_id = ?', [
-          phone,
+          normalizedPhone,
           req.user!.id,
         ]);
       }

@@ -32,6 +32,7 @@ import {
 import { recordAuditLog } from '../audit/audit.service';
 import { getNowInTimezone } from '../../utils/timezone';
 import { updateStreakInTx } from '../submissions/submissions.service';
+import { getStudentRegisteredElectiveCodes } from './electives.service';
 
 function normalizeCell(val: unknown): string {
   if (val === null || val === undefined) return '';
@@ -641,6 +642,17 @@ export async function listStudentStudyPlan(studentId: number, rawQuery: unknown)
 
   const conditions = ['ssp.student_id = ?'];
   const values: unknown[] = [studentId];
+
+  if (control.batchId) {
+    const regElectives = await getStudentRegisteredElectiveCodes(pool, control.batchId, studentId);
+    const electiveList = ['23SH01E', '23SH02E', '23SH03E', '23SH06E'];
+    const unregistered = electiveList.filter((code) => !regElectives.has(code));
+    if (unregistered.length > 0) {
+      const ph = unregistered.map(() => '?').join(',');
+      conditions.push(`(ssp.course_code IS NULL OR ssp.course_code NOT IN (${ph}))`);
+      values.push(...unregistered);
+    }
+  }
 
   // Unapproved master-timetable schedules stay hidden from students until approved & published
   if (!['NONE', 'APPROVED', 'PUBLISHED'].includes(control.scheduleApprovalStatus)) {

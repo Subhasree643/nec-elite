@@ -8,6 +8,7 @@ import {
 } from '@nec-elite/constants';
 import { Card, StateView, StatusBadge } from '../../components/ui/CommonUi';
 import { ProctoringMonitor } from '../../components/ProctoringMonitor';
+import { disableMonacoClipboardOnMount } from '../../components/monacoSecurity';
 import { apiClient } from '../../services/api';
 
 const KIND_LABELS: Record<string, string> = {
@@ -26,6 +27,13 @@ export function StudentAssessmentsPage() {
     Record<number, { language: ProgrammingLanguage; sourceCode: string }>
   >({});
 
+  const dashQuery = useQuery({
+    queryKey: ['student-dashboard-date-check'],
+    queryFn: () => apiClient.getStudentDashboard(),
+  });
+  const todayDateStr = (dashQuery.data?.data as { roadmapMeta?: { todayDateStr?: string } } | undefined)
+    ?.roadmapMeta?.todayDateStr;
+
   const listQuery = useQuery({
     queryKey: ['student-assessments', kindFilter],
     queryFn: () => apiClient.listStudentAssessments({ kind: kindFilter || undefined }),
@@ -36,6 +44,11 @@ export function StudentAssessmentsPage() {
     enabled: activeId !== null,
     queryFn: () => apiClient.getStudentAssessmentDetail(activeId!),
   });
+
+  const trackQuestionOpen = (questionKind: 'MCQ' | 'CODING', questionId: number) => {
+    if (!detail?.canAttempt) return;
+    void apiClient.recordAssessmentQuestionOpen(detail.id, questionKind, questionId).catch(() => {});
+  };
 
   const submitMutation = useMutation({
     mutationFn: () => {
@@ -129,9 +142,19 @@ export function StudentAssessmentsPage() {
                     <td>
                       {a.attempt ? (
                         <div>
-                          <StatusBadge value={a.attempt.passed ? 'COMPLETED' : 'FAILED'} />
+                          <StatusBadge
+                            value={
+                              a.attempt.isBlocked || a.attempt.attemptStatus === 'TERMINATED_BLOCKED'
+                                ? 'REJECTED'
+                                : a.attempt.passed
+                                  ? 'COMPLETED'
+                                  : 'FAILED'
+                            }
+                          />
                           <div style={{ fontSize: 12, marginTop: 4 }}>
-                            {a.attempt.percentScore}% ({a.attempt.totalScore}/{a.attempt.maxScore})
+                            {a.attempt.isBlocked || a.attempt.attemptStatus === 'TERMINATED_BLOCKED'
+                              ? a.attempt.blockedReason ?? 'Terminated & Blocked (Admin reset required)'
+                              : `${a.attempt.percentScore}% (${a.attempt.totalScore}/${a.attempt.maxScore})`}
                           </div>
                         </div>
                       ) : (
@@ -139,17 +162,34 @@ export function StudentAssessmentsPage() {
                       )}
                     </td>
                     <td>
-                      <button
-                        type="button"
-                        className="btn-primary btn-sm"
-                        onClick={() => {
-                          setMcqAnswers({});
-                          setCodingAnswers({});
-                          setActiveId(a.id);
-                        }}
-                      >
-                        {a.attempt ? 'View Result' : 'Take Assessment'}
-                      </button>
+                      {(() => {
+                        const isBlocked = Boolean(
+                          a.attempt?.isBlocked || a.attempt?.attemptStatus === 'TERMINATED_BLOCKED',
+                        );
+                        const isPast = todayDateStr ? a.scheduledDate < todayDateStr : false;
+                        return (
+                          <button
+                            type="button"
+                            className={isPast || a.attempt ? 'btn-secondary btn-sm' : 'btn-primary btn-sm'}
+                            disabled={isBlocked}
+                            onClick={() => {
+                              setMcqAnswers({});
+                              setCodingAnswers({});
+                              setActiveId(a.id);
+                            }}
+                          >
+                            {isBlocked
+                              ? 'Blocked'
+                              : a.attempt
+                                ? isPast
+                                  ? 'View Past Submission'
+                                  : 'Submitted Today'
+                                : isPast
+                                  ? 'Past (Read-Only)'
+                                  : 'Take Assessment'}
+                          </button>
+                        );
+                      })()}
                     </td>
                   </tr>
                 ))}
@@ -179,38 +219,150 @@ export function StudentAssessmentsPage() {
             {detail.mockSource ? ` • Mock Source: ${detail.mockSource}` : ''}
           </p>
 
-          {detail.attempt ? (
+          {detail.isReadOnly ? (
             <div className="form-grid">
-              <div
-                className="card"
-                style={{
-                  background: detail.attempt.passed ? '#ecfdf5' : '#fef2f2',
-                  borderColor: detail.attempt.passed ? '#a7f3d0' : '#fecaca',
-                }}
-              >
-                <strong>
-                  {detail.attempt.passed ? 'PASSED' : 'NEEDS IMPROVEMENT'}: {detail.attempt.percentScore}%
-                </strong>{' '}
-                (Score: {detail.attempt.totalScore} / {detail.attempt.maxScore} — MCQ:{' '}
-                {detail.attempt.mcqScore}, Coding: {detail.attempt.codingScore})
-              </div>
-              {detail.mcqReview?.map((r, idx) => (
-                <div key={r.mcqId} style={{ padding: 10, border: '1px solid var(--border)', borderRadius: 8 }}>
-                  <div>
-                    <strong>Q{idx + 1}:</strong> {r.questionText}{' '}
-                    <StatusBadge value={r.isCorrect ? 'ACCEPTED' : 'WRONG_ANSWER'} />
-                  </div>
+              {detail.attempt ? (
+                <div
+                  className="card"
+                  style={{
+                    background: detail.attempt.passed ? '#ecfdf5' : '#fef2f2',
+                    borderColor: detail.attempt.passed ? '#a7f3d0' : '#fecaca',
+                  }}
+                >
+                  <strong>
+                    {detail.attempt.passed ? 'PASSED' : 'NEEDS IMPROVEMENT'}: {detail.attempt.percentScore}%
+                  </strong>{' '}
+                  (Score: {detail.attempt.totalScore} / {detail.attempt.maxScore} — MCQ:{' '}
+                  {detail.attempt.mcqScore}, Coding: {detail.attempt.codingScore})
+                </div>
+              ) : (
+                <div className="card" style={{ background: '#f8fafc', borderColor: 'var(--border)' }}>
+                  <strong>Past Assessment (Read-Only)</strong>
                   <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
-                    Explanation: {r.explanation}
+                    Assessments can only be attended or submitted on their assigned academic day ({detail.scheduledDate}). Resuming or submitting past assessments is disabled.
                   </div>
                 </div>
-              ))}
+              )}
+
+              {!detail.answersRevealed && (
+                <div className="card" style={{ background: '#fffbeb', borderColor: '#fde68a', fontSize: 13 }}>
+                  <strong>Answer Key Locked for Assessment Day:</strong> Correct MCQ answers and explanations are hidden during the assessment day and become visible starting{' '}
+                  <strong>{detail.answersRevealDate}</strong>.
+                </div>
+              )}
+
+              {detail.codingQuestions.length > 0 && (
+                <div className="form-grid">
+                  <h4 style={{ margin: '4px 0' }}>
+                    {detail.accessState === 'PAST_READ_ONLY'
+                      ? 'Opened / Attempted Coding Problems (Read-Only)'
+                      : 'Submitted Coding Solutions (Read-Only)'}
+                  </h4>
+                  {detail.codingQuestions.map((cq, qIdx) => {
+                    const submitted = (detail.submittedCodingAnswers ?? []).find(
+                      (s) => s.questionId === cq.id,
+                    );
+                    return (
+                      <div key={cq.id} style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 8 }}>
+                        <h4 style={{ margin: '0 0 6px' }}>
+                          Coding Q{qIdx + 1}: {cq.title} <StatusBadge value={cq.difficulty} />
+                        </h4>
+                        <p style={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>{cq.description}</p>
+                        {submitted ? (
+                          <div style={{ marginTop: 8 }}>
+                            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                              Your Submitted Solution ({submitted.language}):
+                            </div>
+                            <pre
+                              style={{
+                                margin: 0,
+                                padding: 10,
+                                background: '#0f172a',
+                                color: '#e2e8f0',
+                                borderRadius: 6,
+                                overflowX: 'auto',
+                                fontSize: 12,
+                              }}
+                            >
+                              {submitted.sourceCode || '(No source code captured)'}
+                            </pre>
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                            Question opened without final code submission.
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {(detail.mcqReview ?? []).length > 0 ? (
+                <div className="form-grid">
+                  <h4 style={{ margin: '4px 0' }}>
+                    {detail.accessState === 'PAST_READ_ONLY'
+                      ? 'Opened / Attempted MCQs (Read-Only)'
+                      : 'Submitted MCQ Responses'}
+                  </h4>
+                  {detail.mcqReview?.map((r, idx) => {
+                    const mcqObj = detail.mcqs.find((m) => m.id === r.mcqId);
+                    const selLabel =
+                      r.selectedOption !== null && mcqObj?.options[r.selectedOption]
+                        ? mcqObj.options[r.selectedOption]
+                        : r.selectedOption !== null
+                          ? `Option ${r.selectedOption + 1}`
+                          : 'Not answered';
+                    const correctLabel =
+                      r.correctOptionIndex !== undefined && mcqObj?.options[r.correctOptionIndex]
+                        ? mcqObj.options[r.correctOptionIndex]
+                        : r.correctOptionIndex !== undefined
+                          ? `Option ${r.correctOptionIndex + 1}`
+                          : null;
+
+                    return (
+                      <div key={r.mcqId} style={{ padding: 10, border: '1px solid var(--border)', borderRadius: 8 }}>
+                        <div>
+                          <strong>Q{idx + 1}:</strong> {r.questionText}{' '}
+                          {detail.answersRevealed && r.isCorrect !== undefined && (
+                            <StatusBadge value={r.isCorrect ? 'ACCEPTED' : 'WRONG_ANSWER'} />
+                          )}
+                        </div>
+                        <div style={{ fontSize: 12, marginTop: 4 }}>
+                          <strong>Your Answer:</strong> {selLabel}
+                        </div>
+                        {detail.answersRevealed && correctLabel && (
+                          <div style={{ fontSize: 12, color: '#047857', marginTop: 4 }}>
+                            <strong>Correct Answer:</strong> {correctLabel}
+                          </div>
+                        )}
+                        {detail.answersRevealed && r.explanation && (
+                          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+                            Explanation: {r.explanation}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                detail.accessState === 'PAST_READ_ONLY' &&
+                detail.codingQuestions.length === 0 && (
+                  <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
+                    No questions were opened or attempted on the scheduled assessment day ({detail.scheduledDate}).
+                  </p>
+                )
+              )}
             </div>
           ) : (
             <ProctoringMonitor
               assessmentId={detail.id}
               examTitle={detail.title}
               isSubmitted={Boolean(detail.attempt)}
+              onTerminated={() => {
+                void qc.invalidateQueries({ queryKey: ['student-assessments'] });
+                void qc.invalidateQueries({ queryKey: ['student-assessment-detail', detail.id] });
+              }}
             >
               <div className="form-grid">
                 {detail.codingQuestions.map((cq, qIdx) => {
@@ -244,13 +396,19 @@ export function StudentAssessmentsPage() {
                           height="220px"
                           language={cur.language === 'CPP' ? 'cpp' : cur.language.toLowerCase()}
                           value={cur.sourceCode}
-                          onChange={(val) =>
+                          onMount={disableMonacoClipboardOnMount}
+                          onChange={(val) => {
+                            trackQuestionOpen('CODING', cq.id);
                             setCodingAnswers((prev) => ({
                               ...prev,
                               [cq.id]: { language: cur.language, sourceCode: val ?? '' },
-                            }))
-                          }
-                          options={{ minimap: { enabled: false }, fontSize: 13 }}
+                            }));
+                          }}
+                          options={{
+                            minimap: { enabled: false },
+                            fontSize: 13,
+                            contextmenu: false,
+                          }}
                         />
                       </div>
                     </div>
@@ -269,9 +427,10 @@ export function StudentAssessmentsPage() {
                             type="radio"
                             name={`assess-mcq-${m.id}`}
                             checked={mcqAnswers[String(m.id)] === optIdx}
-                            onChange={() =>
-                              setMcqAnswers((prev) => ({ ...prev, [String(m.id)]: optIdx }))
-                            }
+                            onChange={() => {
+                              trackQuestionOpen('MCQ', m.id);
+                              setMcqAnswers((prev) => ({ ...prev, [String(m.id)]: optIdx }));
+                            }}
                           />
                           <span>{opt}</span>
                         </label>

@@ -15,6 +15,7 @@ import {
   parsePaginationParams,
 } from '../../utils/pagination';
 import { executeAgainstJudge0 } from './judge0.client';
+import { assertStudentExamNotBlocked } from '../proctoring/proctoring.service';
 
 interface TestCaseRow extends RowDataPacket {
   id: number;
@@ -37,6 +38,7 @@ export async function submitContestSolution(
   }
 
   const pool = getPool();
+  await assertStudentExamNotBlocked(pool, user.studentId, { contestId: body.contestId });
   const contestRows = await queryRows<RowDataPacket>(
     pool,
     `SELECT c.id, c.batch_id, c.status, c.start_time, c.end_time,

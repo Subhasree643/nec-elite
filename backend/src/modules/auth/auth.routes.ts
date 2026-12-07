@@ -4,6 +4,7 @@ import {
   forgotPasswordRequestSchema,
   loginSchema,
   resetPasswordWithCodeSchema,
+  updateProfileSchema,
   verifyResetCodeSchema,
 } from '@nec-elite/validation';
 import { env } from '../../config/env';
@@ -11,11 +12,13 @@ import { authenticate, validateBody } from '../../middleware/auth';
 import { asyncHandler } from '../../utils/errors';
 import {
   changeUserPassword,
+  getAuthenticatedUserProfile,
   loginUser,
   requestPasswordReset,
   resetPasswordWithCode,
   revokeRefreshToken,
   rotateRefreshToken,
+  updateUserProfile,
   verifyPasswordResetCode,
 } from './auth.service';
 
@@ -80,13 +83,30 @@ authRouter.get(
   '/me',
   authenticate,
   asyncHandler(async (req, res) => {
+    const profile = await getAuthenticatedUserProfile(req.user!.id);
     res.json({
       success: true,
-      data: {
-        ...req.user,
-        status: 'ACTIVE',
-      },
+      data: profile,
     });
+  }),
+);
+
+authRouter.patch(
+  '/profile',
+  authenticate,
+  validateBody(updateProfileSchema),
+  asyncHandler(async (req, res) => {
+    const data = await updateUserProfile(req.user!, req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+authRouter.delete(
+  '/profile/avatar',
+  authenticate,
+  asyncHandler(async (req, res) => {
+    const data = await updateUserProfile(req.user!, { avatarData: null }, req.ip ?? null);
+    res.json({ success: true, data });
   }),
 );
 

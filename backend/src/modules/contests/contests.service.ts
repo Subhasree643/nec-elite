@@ -26,6 +26,7 @@ import {
 } from '../../utils/pagination';
 import { recordAuditLog } from '../audit/audit.service';
 import { dispatchScopedNotification } from '../notifications/notification-dispatcher.service';
+import { assertStudentExamNotBlocked } from '../proctoring/proctoring.service';
 import { updateStreakInTx } from '../submissions/submissions.service';
 
 interface ContestRow extends RowDataPacket {
@@ -435,6 +436,9 @@ export async function getStudentContestDetail(
   ) {
     throw new ForbiddenError('Contest is not yet available for students');
   }
+  if (user.studentId) {
+    await assertStudentExamNotBlocked(pool, user.studentId, { contestId });
+  }
 
   const qRows = await queryRows<RowDataPacket>(
     pool,
@@ -486,7 +490,7 @@ export async function getStudentContestDetail(
 
   const mcqRows = await queryRows<RowDataPacket>(
     pool,
-    `SELECT id, difficulty, question_text, options_json, source_reference
+    `SELECT id, difficulty, question_text, options_json, correct_option_index, explanation, source_reference
      FROM mcq_questions
      WHERE contest_id = ? AND review_status = 'APPROVED'
      ORDER BY id ASC`,
@@ -505,15 +509,41 @@ export async function getStudentContestDetail(
 
   const mcqSubRows = await queryRows<RowDataPacket>(
     pool,
-    'SELECT correct_count, total_questions, mcq_score, submitted_at FROM contest_mcq_submissions WHERE contest_id = ? AND student_id = ? LIMIT 1',
+    'SELECT answers_json, correct_count, total_questions, mcq_score, submitted_at FROM contest_mcq_submissions WHERE contest_id = ? AND student_id = ? LIMIT 1',
     [contestId, user.studentId],
   );
+  const contestEnded = Date.now() > new Date(contest.endTime).getTime();
+  const subAnswers = mcqSubRows[0]?.answers_json
+    ? typeof mcqSubRows[0].answers_json === 'string'
+      ? (JSON.parse(mcqSubRows[0].answers_json) as Record<string, number>)
+      : (mcqSubRows[0].answers_json as Record<string, number>)
+    : {};
+
+  // Rule 3: Correct MCQ answers & explanations are strictly withheld in backend until the contest day window ends
   const mcqSubmission = mcqSubRows[0]
     ? {
         correctCount: Number(mcqSubRows[0].correct_count),
         totalQuestions: Number(mcqSubRows[0].total_questions),
         mcqScore: Number(mcqSubRows[0].mcq_score),
         submittedAt: new Date(mcqSubRows[0].submitted_at as Date).toISOString(),
+        selectedAnswers: subAnswers,
+        ...(contestEnded
+          ? {
+              review: mcqRows.map((m) => {
+                const mid = Number(m.id);
+                const sel = subAnswers[String(mid)] ?? null;
+                const correct = Number(m.correct_option_index);
+                return {
+                  mcqId: mid,
+                  questionText: String(m.question_text),
+                  selectedOption: sel,
+                  correctOptionIndex: correct,
+                  isCorrect: sel === correct,
+                  explanation: String(m.explanation),
+                };
+              }),
+            }
+          : {}),
       }
     : null;
 
@@ -521,6 +551,8 @@ export async function getStudentContestDetail(
     ...contest,
     questions,
     mcqs,
+    answersRevealed: contestEnded,
+    answersRevealAt: contest.endTime,
     mcqSubmission,
   };
 }
@@ -535,6 +567,7 @@ export async function submitContestMcqs(
   }
 
   return withTransaction(async (conn) => {
+    await assertStudentExamNotBlocked(conn, user.studentId!, { contestId });
     const contest = await fetchContestById(conn, contestId);
     if (!contest) {
       throw new NotFoundError('Contest not found');

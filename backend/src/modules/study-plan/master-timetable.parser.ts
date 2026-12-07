@@ -1,5 +1,7 @@
 import * as XLSX from 'xlsx';
 
+import { deriveNameFromEmail } from '../students/student-identity';
+
 export interface ParsedMasterCourse {
   canonicalKey: string;
   primaryCode: string | null;
@@ -253,7 +255,7 @@ export function parseMasterTimetableWorkbook(
       const lowerCells = row.map((v) => v.toLowerCase());
       const emailIdx = lowerCells.findIndex((h) => /\b(e-?mail|mail)\b/.test(h));
       const nameIdx = lowerCells.findIndex((h) => /\b(full\s*name|student\s*name|name)\b/.test(h));
-      if (emailIdx >= 0 && nameIdx >= 0 && !/course name/i.test(c1)) {
+      if (emailIdx >= 0 && !/course name/i.test(c1) && !/^days?$/i.test(c0)) {
         flushDayBlock();
         mode = 'STUDENT_LIST';
         studentColIdx = {
@@ -350,7 +352,14 @@ export function parseMasterTimetableWorkbook(
 
       if (mode === 'STUDENT_LIST' && studentColIdx) {
         const email = (row[studentColIdx.email] ?? '').trim().toLowerCase();
-        const fullName = (row[studentColIdx.fullName] ?? '').trim();
+        const rawCellName =
+          studentColIdx.fullName >= 0 ? (row[studentColIdx.fullName] ?? '').trim() : '';
+        const fullName =
+          rawCellName.length >= 2
+            ? rawCellName
+            : email
+              ? deriveNameFromEmail(email)
+              : '';
         const rawRoll =
           studentColIdx.rollNumber >= 0 ? (row[studentColIdx.rollNumber] ?? '').trim() : '';
         const rawDept =

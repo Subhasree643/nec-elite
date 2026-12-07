@@ -4,7 +4,9 @@ import { ROLES } from '@nec-elite/constants';
 import {
   addCollegeScheduleItemSchema,
   approvePendingStudentsSchema,
+  assignStudentElectivesSchema,
   batchScheduleApprovalSchema,
+  bulkAssignElectivesSchema,
   contestApprovalSchema,
   createActivitySchema,
   createBatchSchema,
@@ -12,6 +14,7 @@ import {
   createDepartmentSchema,
   createStudentSchema,
   createTimetableEntrySchema,
+  deleteBatchConfirmSchema,
   editCollegeScheduleItemSchema,
   editHomeStudyTaskSchema,
   generateAiQuestionsSchema,
@@ -21,6 +24,7 @@ import {
   moveScheduleItemSchema,
   notificationSettingsSchema,
   rescheduleAssessmentSchema,
+  resetProctoringAttemptSchema,
   resetStudentPasswordSchema,
   reviewQuestionSchema,
   sendAdminFeedbackSchema,
@@ -41,10 +45,13 @@ import {
   createBatch,
   createCoordinator,
   createDepartment,
+  deleteBatch,
+  getAdminDashboardSummary,
   getNotificationSettings,
   listBatches,
   listCoordinators,
   listDepartments,
+  previewBatchDeleteImpact,
   setGlobalFutureTasksVisibility,
   updateBatch,
   updateCoordinator,
@@ -52,6 +59,11 @@ import {
   updateDepartment,
   updateNotificationSettings,
 } from '../academic/academic.service';
+import {
+  assignStudentElectives,
+  bulkAssignElectives,
+  listStudentElectives,
+} from '../study-plan/electives.service';
 import { previewBatchEditImpact } from '../academic/batch-calendar.service';
 import { listAuditLogs } from '../audit/audit.service';
 import {
@@ -66,14 +78,20 @@ import {
 } from '../contests/contests.service';
 import {
   getAdminContestAnalysis,
+  getAdminContestLeaderboard,
   listAdminFeedbackHistory,
   sendAdminFeedback,
 } from '../feedback/feedback.service';
 import { runDailyMidnightNotificationsForDate } from '../notifications/notification-dispatcher.service';
-import { sendBatchNotification } from '../notifications/notifications.service';
+import {
+  listAdminNotificationHistory,
+  sendBatchNotification,
+} from '../notifications/notifications.service';
 import {
   getInvigilationSessionEvents,
   listInvigilationSessions,
+  resetStudentAssessmentAttempt,
+  resetStudentContestLock,
 } from '../proctoring/proctoring.service';
 import {
   generateAiQuestions,
@@ -116,19 +134,10 @@ adminRouter.use(authenticate, authorizeRoles(ROLES.ADMIN));
 
 adminRouter.get(
   '/dashboard',
-  asyncHandler(async (_req, res) => {
-    const pool = getPool();
-    const [counts] = await queryRows<RowDataPacket>(
-      pool,
-      `SELECT
-         (SELECT COUNT(*) FROM students WHERE deleted_at IS NULL) AS totalStudents,
-         (SELECT COUNT(*) FROM users WHERE role = 'COORDINATOR' AND deleted_at IS NULL) AS totalCoordinators,
-         (SELECT COUNT(*) FROM batches WHERE deleted_at IS NULL) AS totalBatches,
-         (SELECT COUNT(*) FROM contests WHERE deleted_at IS NULL) AS totalContests,
-         (SELECT COUNT(*) FROM ai_questions WHERE review_status = 'PENDING' AND deleted_at IS NULL) AS pendingQuestions,
-         (SELECT COUNT(*) FROM submissions) AS totalSubmissions`,
-    );
-    res.json({ success: true, data: counts ?? {} });
+  asyncHandler(async (req, res) => {
+    const batchId = req.query.batchId ? Number(req.query.batchId) : undefined;
+    const data = await getAdminDashboardSummary(batchId);
+    res.json({ success: true, data });
   }),
 );
 
@@ -202,6 +211,59 @@ adminRouter.patch(
   validateBody(updateBatchSchema),
   asyncHandler(async (req, res) => {
     const data = await updateBatch(req.user!, Number(req.params.id), req.body, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.get(
+  '/batches/:id/delete-impact',
+  asyncHandler(async (req, res) => {
+    const data = await previewBatchDeleteImpact(Number(req.params.id));
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.delete(
+  '/batches/:id',
+  validateBody(deleteBatchConfirmSchema),
+  asyncHandler(async (req, res) => {
+    const { confirmBatchName } = req.body as { confirmBatchName: string };
+    const data = await deleteBatch(req.user!, Number(req.params.id), confirmBatchName, req.ip ?? null);
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.get(
+  '/students/:studentId/electives',
+  asyncHandler(async (req, res) => {
+    const data = await listStudentElectives(req.user!, Number(req.params.studentId));
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.put(
+  '/students/:studentId/electives',
+  validateBody(assignStudentElectivesSchema),
+  asyncHandler(async (req, res) => {
+    const data = await assignStudentElectives(
+      req.user!,
+      Number(req.params.studentId),
+      (req.body as { courseCodes: string[] }).courseCodes,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.post(
+  '/students/electives/bulk',
+  validateBody(bulkAssignElectivesSchema),
+  asyncHandler(async (req, res) => {
+    const data = await bulkAssignElectives(
+      req.user!,
+      req.body as { batchId: number; studentIds: number[]; courseCodes: string[] },
+      req.ip ?? null,
+    );
     res.json({ success: true, data });
   }),
 );
@@ -663,8 +725,9 @@ adminRouter.get(
 
 adminRouter.get(
   '/reports',
-  asyncHandler(async (_req, res) => {
+  asyncHandler(async (req, res) => {
     const pool = getPool();
+    const batchId = req.query.batchId ? Number(req.query.batchId) : undefined;
     const batchStats = await queryRows<RowDataPacket>(
       pool,
       `SELECT b.id AS batchId, b.name AS batchName,
@@ -674,15 +737,29 @@ adminRouter.get(
        FROM batches b
        LEFT JOIN student_batch_assignments sba ON sba.batch_id = b.id AND sba.is_current = 1
        LEFT JOIN submissions sub ON sub.student_id = sba.student_id
-       WHERE b.deleted_at IS NULL
+       WHERE b.deleted_at IS NULL${batchId ? ' AND b.id = ?' : ''}
        GROUP BY b.id, b.name
        ORDER BY b.id DESC`,
+      batchId ? [batchId] : [],
     );
     res.json({ success: true, data: batchStats });
   }),
 );
 
-// Contest Result Analysis & Targeted Feedback (Individual / Batch / Department)
+// Contest Result Analysis, Cross-Contest Leaderboard & Targeted Feedback (Individual / Batch / Department)
+adminRouter.get(
+  '/contests/leaderboard',
+  asyncHandler(async (req, res) => {
+    const data = await getAdminContestLeaderboard({
+      contestId: req.query.contestId ? Number(req.query.contestId) : undefined,
+      batchId: req.query.batchId ? Number(req.query.batchId) : undefined,
+      departmentId: req.query.departmentId ? Number(req.query.departmentId) : undefined,
+      weekNumber: req.query.weekNumber ? Number(req.query.weekNumber) : undefined,
+    });
+    res.json({ success: true, data });
+  }),
+);
+
 adminRouter.get(
   '/contests/:contestId/analysis',
   asyncHandler(async (req, res) => {
@@ -763,7 +840,47 @@ adminRouter.get(
   }),
 );
 
-// Daily Midnight Learning Notifications Trigger (for cron / manual admin verification)
+adminRouter.post(
+  '/assessments/:assessmentId/students/:studentId/reset-attempt',
+  validateBody(resetProctoringAttemptSchema),
+  asyncHandler(async (req, res) => {
+    const { reason } = req.body as { reason: string };
+    const data = await resetStudentAssessmentAttempt(
+      req.user!,
+      Number(req.params.assessmentId),
+      Number(req.params.studentId),
+      reason,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+adminRouter.post(
+  '/contests/:contestId/students/:studentId/reset-lock',
+  validateBody(resetProctoringAttemptSchema),
+  asyncHandler(async (req, res) => {
+    const { reason } = req.body as { reason: string };
+    const data = await resetStudentContestLock(
+      req.user!,
+      Number(req.params.contestId),
+      Number(req.params.studentId),
+      reason,
+      req.ip ?? null,
+    );
+    res.json({ success: true, data });
+  }),
+);
+
+// Daily Midnight Learning Notifications Trigger & Delivery Tracking
+adminRouter.get(
+  '/notifications/history',
+  asyncHandler(async (req, res) => {
+    const result = await listAdminNotificationHistory(req.query);
+    res.json({ success: true, ...result });
+  }),
+);
+
 adminRouter.post(
   '/notifications/run-daily-job',
   asyncHandler(async (req, res) => {

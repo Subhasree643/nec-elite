@@ -20,7 +20,7 @@ beforeAll(async () => {
   } catch {
     dbAvailable = false;
   }
-});
+}, 30000);
 
 afterAll(async () => {
   await closePool();

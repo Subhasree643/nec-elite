@@ -137,14 +137,33 @@ export default function StudentContestsScreen() {
               title={a.title}
               subtitle={`Day ${a.academicDayNumber} (${a.scheduledDate}) • ${a.durationMinutes}m • Pass ${a.passingCriteria ?? `${a.passingPercent}%`}`}
             >
-              <MobileBadge value={a.attempt ? (a.attempt.passed ? 'PASSED' : 'FAILED') : a.assessmentKind} />
+              <MobileBadge
+                value={
+                  a.attempt
+                    ? a.attempt.isBlocked || a.attempt.attemptStatus === 'TERMINATED_BLOCKED'
+                      ? 'REJECTED'
+                      : a.attempt.passed
+                        ? 'PASSED'
+                        : 'FAILED'
+                    : a.assessmentKind
+                }
+              />
               {a.attempt && (
-                <Text style={{ fontSize: 12 }}>
-                  Score: {a.attempt.percentScore}% ({a.attempt.totalScore}/{a.attempt.maxScore})
+                <Text style={{ fontSize: 12, color: a.attempt.isBlocked ? '#b91c1c' : '#334155' }}>
+                  {a.attempt.isBlocked || a.attempt.attemptStatus === 'TERMINATED_BLOCKED'
+                    ? a.attempt.blockedReason ?? 'Attempt Terminated & Blocked (Admin reset required)'
+                    : `Score: ${a.attempt.percentScore}% (${a.attempt.totalScore}/${a.attempt.maxScore})`}
                 </Text>
               )}
               <PrimaryButton
-                label={a.attempt ? 'View Result' : 'Start Assessment'}
+                label={
+                  a.attempt?.isBlocked || a.attempt?.attemptStatus === 'TERMINATED_BLOCKED'
+                    ? 'Attempt Blocked'
+                    : a.attempt
+                      ? 'View Result'
+                      : 'Start Assessment'
+                }
+                disabled={Boolean(a.attempt?.isBlocked || a.attempt?.attemptStatus === 'TERMINATED_BLOCKED')}
                 onPress={() => {
                   setMcqAnswers({});
                   setCodingAnswers({});
@@ -161,14 +180,23 @@ export default function StudentContestsScreen() {
             >
               {assessDetailQuery.data.data.attempt ? (
                 <View style={{ gap: 6 }}>
-                  <Text style={{ fontWeight: '700', color: '#047857' }}>
-                    Submitted! Score: {assessDetailQuery.data.data.attempt.percentScore}% (MCQ:{' '}
-                    {assessDetailQuery.data.data.attempt.mcqScore}, Coding:{' '}
-                    {assessDetailQuery.data.data.attempt.codingScore})
+                  <Text
+                    style={{
+                      fontWeight: '700',
+                      color: assessDetailQuery.data.data.attempt.isBlocked ? '#b91c1c' : '#047857',
+                    }}
+                  >
+                    {assessDetailQuery.data.data.attempt.isBlocked
+                      ? assessDetailQuery.data.data.attempt.blockedReason ??
+                        'Attempt Terminated & Blocked due to fullscreen violations.'
+                      : `Submitted! Score: ${assessDetailQuery.data.data.attempt.percentScore}% (MCQ: ${assessDetailQuery.data.data.attempt.mcqScore}, Coding: ${assessDetailQuery.data.data.attempt.codingScore})`}
                   </Text>
                 </View>
               ) : (
                 <>
+                  <Text style={{ fontSize: 11, color: '#92400e', backgroundColor: '#fef3c7', padding: 8, borderRadius: 6 }}>
+                    Proctoring Active: Do not switch tabs, exit exam mode, or copy/paste. Blocked assessments require Administrator reset.
+                  </Text>
                   {assessDetailQuery.data.data.codingQuestions.map((cq, qIdx) => {
                     const cur = codingAnswers[cq.id] ?? {
                       language: PROGRAMMING_LANGUAGES.PYTHON,

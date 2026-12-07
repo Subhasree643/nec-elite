@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { CONTEST_STATUS, WEEKLY_AUTO_CONTEST_COMPOSITION } from '@nec-elite/constants';
 import { executeStatement, queryRows } from '../../db/pool';
@@ -14,7 +15,12 @@ import {
   validateCodingQuestionSpec,
   validateMcqBatchSpecs,
 } from '../assessments/question-validator';
-import { buildDailyAptitudeTask } from './aptitude-daily-generator';
+import {
+  buildDailyAptitudeTask,
+  getAptitudeTopicsForWeek,
+  getCumulativeAptitudeTopicsUpToWeek,
+} from './aptitude-daily-generator';
+import { extractElectiveCodeFromText } from './electives.service';
 import { buildTopicSpecificHomeStudyTasks } from './home-study-generator';
 import type { ParsedMasterCourse, ParsedMasterWorkbook } from './master-timetable.parser';
 import {
@@ -50,6 +56,12 @@ interface SundayContestWindow {
   sundayDateObj: Date;
   academicDayStart: number;
   academicDayEnd: number;
+}
+
+interface SaturdayAptitudeWindow {
+  weekNumber: number;
+  saturdayDateStr: string;
+  anchorAcademicDay: number;
 }
 
 export interface BatchGenerationStats {
@@ -93,6 +105,7 @@ async function buildAndPersistBatchAcademicCalendar(
   computedEndDate: string;
   batchTimezone: string;
   calendarByDay: Map<number, BatchCalendarDay>;
+  saturdayWindows: SaturdayAptitudeWindow[];
   sundayWindows: SundayContestWindow[];
 }> {
   const batchRows = await queryRows<
@@ -216,32 +229,72 @@ async function buildAndPersistBatchAcademicCalendar(
   const lastEntry = entries[entries.length - 1];
   const computedEndDate = lastEntry ? lastEntry.dateStr : startDateStr;
 
+  const saturdayByWeek = new Map<number, CalendarSlotEntry>();
   const sundayByWeek = new Map<number, CalendarSlotEntry>();
   for (const e of entries) {
+    if (e.dayOfWeek === 6) {
+      saturdayByWeek.set(e.weekNumber, e);
+    }
     if (e.dayType === 'SUNDAY') {
       sundayByWeek.set(e.weekNumber, e);
     }
   }
 
-  const workingDaysByWeek = new Map<number, { start: number; end: number; lastDate: Date }>();
+  const workingDaysByWeek = new Map<
+    number,
+    { start: number; end: number; firstDate: Date; lastDate: Date }
+  >();
   for (const cal of calendarByDay.values()) {
     const existing = workingDaysByWeek.get(cal.weekNumber);
     if (!existing) {
       workingDaysByWeek.set(cal.weekNumber, {
         start: cal.academicDayNumber,
         end: cal.academicDayNumber,
+        firstDate: cal.dateObj,
         lastDate: cal.dateObj,
       });
     } else {
       existing.end = Math.max(existing.end, cal.academicDayNumber);
+      if (cal.dateObj.getTime() < existing.firstDate.getTime()) {
+        existing.firstDate = cal.dateObj;
+      }
       if (cal.dateObj.getTime() > existing.lastDate.getTime()) {
         existing.lastDate = cal.dateObj;
       }
     }
   }
 
+  const saturdayWindows: SaturdayAptitudeWindow[] = [];
   const sundayWindows: SundayContestWindow[] = [];
   for (const [wk, span] of workingDaysByWeek.entries()) {
+    // Ensure EVERY academic week has a calendar Saturday (even if Day 5 landed on Friday or includeSaturdays is false)
+    let satEntry = saturdayByWeek.get(wk);
+    if (!satEntry && span.firstDate.getUTCDay() !== 0) {
+      const daysUntilSat = 6 - span.firstDate.getUTCDay();
+      const satDateObj = addDaysUtc(span.firstDate, Math.max(0, daysUntilSat));
+      const satDateStr = formatDateIso(satDateObj);
+      satEntry = entries.find((e) => e.dateStr === satDateStr);
+      if (!satEntry) {
+        satEntry = {
+          dateStr: satDateStr,
+          dateObj: satDateObj,
+          dayOfWeek: 6,
+          dayType: 'HOLIDAY',
+          academicDayNumber: null,
+          weekNumber: wk,
+          label: 'Saturday Aptitude Assessment Day',
+        };
+        entries.push(satEntry);
+      }
+    }
+    if (satEntry) {
+      saturdayWindows.push({
+        weekNumber: wk,
+        saturdayDateStr: satEntry.dateStr,
+        anchorAcademicDay: satEntry.academicDayNumber ?? span.end,
+      });
+    }
+
     let sunEntry = sundayByWeek.get(wk);
     if (!sunEntry) {
       const daysUntilSun = span.lastDate.getUTCDay() === 0 ? 7 : 7 - span.lastDate.getUTCDay();
@@ -269,6 +322,10 @@ async function buildAndPersistBatchAcademicCalendar(
     });
   }
 
+  entries.sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+  const finalComputedEndDate =
+    entries.length > 0 ? entries[entries.length - 1]!.dateStr : computedEndDate;
+
   await executeStatement(conn, 'DELETE FROM batch_academic_calendar WHERE batch_id = ?', [batchId]);
   if (entries.length > 0) {
     const calPlaceholders = entries.map(() => '(?, ?, ?, ?, ?, ?)').join(', ');
@@ -287,16 +344,17 @@ async function buildAndPersistBatchAcademicCalendar(
 
   if (!hasExplicitEnd) {
     await executeStatement(conn, 'UPDATE batches SET end_date = ? WHERE id = ?', [
-      computedEndDate,
+      finalComputedEndDate,
       batchId,
     ]);
   }
 
   return {
     maxAcademicDay,
-    computedEndDate,
+    computedEndDate: finalComputedEndDate,
     batchTimezone,
     calendarByDay,
+    saturdayWindows,
     sundayWindows,
   };
 }
@@ -339,7 +397,7 @@ export async function generateAutomatedBatchSchedulesInTx(
     if (range.endDay > workbookMaxDay) workbookMaxDay = range.endDay;
   }
 
-  const { maxAcademicDay, computedEndDate, batchTimezone, calendarByDay, sundayWindows } =
+  const { maxAcademicDay, computedEndDate, batchTimezone, calendarByDay, saturdayWindows, sundayWindows } =
     await buildAndPersistBatchAcademicCalendar(conn, batchId, workbookMaxDay);
 
   const resourcesByCourseKey = new Map<string, Array<ParsedResourceItem & { id: number }>>();
@@ -399,6 +457,11 @@ export async function generateAutomatedBatchSchedulesInTx(
     batchId,
   ]);
   await executeStatement(conn, 'DELETE FROM home_study_plans WHERE batch_id = ?', [batchId]);
+  await executeStatement(
+    conn,
+    `DELETE FROM mcq_questions WHERE batch_id = ? AND scope_type = 'DAILY_APTITUDE'`,
+    [batchId],
+  );
   await executeStatement(
     conn,
     `DELETE a FROM assessments a
@@ -492,6 +555,21 @@ export async function generateAutomatedBatchSchedulesInTx(
 
       const primaryCourse: ParsedMasterCourse | null = activeDayCourses[0] ?? null;
       const primaryCourseId = primaryCourse ? courseIdByKey.get(primaryCourse.canonicalKey) ?? null : null;
+      const dayElectiveCode = primaryCourse
+        ? extractElectiveCodeFromText(primaryCourse.primaryCode ?? primaryCourse.courseName)
+        : null;
+      const isBufferCourse = Boolean(
+        primaryCourse && /contest and placement buffer/i.test(primaryCourse.courseName),
+      );
+      const bufferPillarCycle = [
+        'Weak-Topic Repair (Diagnostic from Personal Accuracy Metrics)',
+        'Project & Resume Review (OOP/Java/Dept Capstone Polish)',
+        'Weekly Mock Contest & Technical Mock Interview (2h Timed Drill)',
+        'Core CS Fundamentals Recall (OS, DBMS, CN, DSA Patterns)',
+      ];
+      const bufferPillarToday = isBufferCourse
+        ? bufferPillarCycle[(day - 1) % bufferPillarCycle.length]!
+        : null;
 
       const dayCollegeRes: ParsedResourceItem[] = [];
       const dayHomeRes: ParsedResourceItem[] = [];
@@ -509,6 +587,9 @@ export async function generateAutomatedBatchSchedulesInTx(
           : primaryCourse
             ? [`${primaryCourse.courseName} — Guided Module (Day ${day})`]
             : [`Academic Day ${day} Consolidation`];
+      if (isBufferCourse && bufferPillarToday) {
+        dayTopics.push(`Approved Buffer Focus: ${bufferPillarToday}`);
+      }
 
       if (!batchTopicsByDay.has(day)) batchTopicsByDay.set(day, new Set());
       for (const t of dayTopics) batchTopicsByDay.get(day)!.add(t);
@@ -531,6 +612,8 @@ export async function generateAutomatedBatchSchedulesInTx(
       let slotOrder = 1;
       const insertCollegeSlot = async (slot: {
         courseId: number | null;
+        electiveCourseCode?: string | null;
+        overrideSlotOrder?: number;
         startTime?: string | null;
         endTime?: string | null;
         durationMinutes: number;
@@ -538,32 +621,50 @@ export async function generateAutomatedBatchSchedulesInTx(
         title: string;
         description: string;
         resources: ParsedResourceItem[];
-        sourceTag: 'WORKBOOK_RESOURCE' | 'SYLLABUS_DERIVED' | 'SYSTEM_SUPPLEMENTARY';
+        sourceTag: 'WORKBOOK_RESOURCE' | 'SYLLABUS_DERIVED';
       }) => {
+        const structuredDetails = {
+          learningObjectives: [
+            `Complete ${slot.title} (${slot.durationMinutes} mins)`,
+            ...dayTopics.slice(0, 3).map((t) => `Master concept scope: ${t}`),
+          ],
+          syllabusContext:
+            slot.description && slot.description.trim().length > 0
+              ? slot.description.trim()
+              : dayTopics.join(' | '),
+          expectedOutcome:
+            slot.resources.length > 0
+              ? `Complete ${slot.resources.length} structured workbook resource(s) and verify edge cases for Day ${day}.`
+              : `Consolidate ${dayTopics[0] ?? `Day ${day}`} concepts and solve core practice exercises cleanly.`,
+          practiceBreakdown: slot.resources.map((r) =>
+            `${r.resourceType}: ${r.title}${r.difficultyHint ? ` [${r.difficultyHint}]` : ''}${r.companyTags ? ` (${r.companyTags})` : ''}`,
+          ),
+        };
         await executeStatement(
           conn,
           `INSERT INTO batch_college_schedule_items
-            (batch_id, department_id, course_id, import_id, academic_day_number, scheduled_date,
+            (batch_id, department_id, course_id, elective_course_code, import_id, academic_day_number, scheduled_date,
              start_time, end_time, duration_minutes, slot_order, item_type, title, description,
-             resources_json, topics_json, is_system_generated, source_tag, approval_status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL')`,
+             resources_json, topics_json, details_json, is_system_generated, source_tag, approval_status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'PENDING_APPROVAL')`,
           [
             batchId,
             dept.id,
             slot.courseId,
+            slot.electiveCourseCode ?? null,
             importId,
             day,
             cal.dateStr,
             slot.startTime ?? null,
             slot.endTime ?? null,
             slot.durationMinutes,
-            slotOrder++,
+            slot.overrideSlotOrder ?? slotOrder++,
             slot.itemType,
             slot.title.slice(0, 220),
             slot.description,
             toJsonResourceArray(slot.resources),
             JSON.stringify(dayTopics),
-            slot.sourceTag === 'SYSTEM_SUPPLEMENTARY' ? 1 : 0,
+            JSON.stringify(structuredDetails),
             slot.sourceTag,
           ],
         );
@@ -573,12 +674,15 @@ export async function generateAutomatedBatchSchedulesInTx(
       const baseCourseMinutes = Math.max(60, primaryCourse?.durationMinutes ?? 120);
       await insertCollegeSlot({
         courseId: primaryCourseId,
+        electiveCourseCode: dayElectiveCode,
         startTime: null,
         endTime: null,
         durationMinutes: Math.max(45, Math.round(baseCourseMinutes * 0.45)),
         itemType: onlineCollegeRes.length > 0 ? 'ONLINE_COURSE' : 'TOPIC_LEARNING',
         title: primaryCourse
-          ? `${primaryCourse.courseName} — Concept & Online Module`
+          ? isBufferCourse && bufferPillarToday
+            ? `${primaryCourse.courseName} — ${bufferPillarToday}`
+            : `${primaryCourse.courseName} — Concept & Online Module`
           : `Day ${day} Concept Session`,
         description: dayTopics.join(' | '),
         resources: onlineCollegeRes,
@@ -587,6 +691,7 @@ export async function generateAutomatedBatchSchedulesInTx(
 
       await insertCollegeSlot({
         courseId: primaryCourseId,
+        electiveCourseCode: dayElectiveCode,
         startTime: null,
         endTime: null,
         durationMinutes: Math.max(60, Math.round(baseCourseMinutes * 0.65)),
@@ -604,8 +709,12 @@ export async function generateAutomatedBatchSchedulesInTx(
       if (dueAssessments.length > 0) {
         const { course: assessCourse, spec } = dueAssessments[0]!;
         const assessCourseId = courseIdByKey.get(assessCourse.canonicalKey) ?? null;
+        const assessElectiveCode = extractElectiveCodeFromText(
+          assessCourse.primaryCode ?? assessCourse.courseName,
+        );
         await insertCollegeSlot({
           courseId: assessCourseId,
+          electiveCourseCode: assessElectiveCode,
           startTime: null,
           endTime: null,
           durationMinutes: spec!.durationMinutes,
@@ -625,13 +734,19 @@ export async function generateAutomatedBatchSchedulesInTx(
           const generatedCodingSpecs: GeneratedCodingProblemSpec[] = [];
           const codingIssues: string[] = [];
           const seenCodingTitles = new Set<string>();
+          const seenSignatures = new Set<string>();
 
-          // Maintain Medium-to-Hard rigor on course assessments while preserving exact weekly Sunday contest 2E+2M+2H split
+          // Maintain Medium-to-Hard rigor on course assessments while preventing any duplicate algorithm blueprints
           for (let qIdx = 0; qIdx < codingToGenerate; qIdx++) {
             const diff = qIdx < Math.ceil(codingToGenerate / 2) ? 'MEDIUM' : 'HARD';
             const problem = buildOriginalCodingProblem(
-              `${assessCourse.courseName}: ${spec!.topicsText ?? ''} [A-${dept.code}-D${day}-Q${qIdx + 1}]`,
+              `${assessCourse.courseName}: ${spec!.topicsText ?? ''}`,
               diff,
+              {
+                slotIndex: qIdx,
+                weekNumber: cal.weekNumber + day,
+                usedSignatures: seenSignatures,
+              },
             );
             codingIssues.push(
               ...validateCodingQuestionSpec(problem, seenCodingTitles, assessCourse.courseName),
@@ -646,6 +761,7 @@ export async function generateAutomatedBatchSchedulesInTx(
                   Math.min(30, spec!.mcqQuestionCount),
                   `${assessCourse.courseName} (${dept.code})`,
                   'TECHNICAL',
+                  { seedOffset: day * 17 + dept.id },
                 )
               : [];
           const mcqIssues =
@@ -656,15 +772,16 @@ export async function generateAutomatedBatchSchedulesInTx(
           const aRes = await executeStatement(
             conn,
             `INSERT INTO assessments
-              (batch_id, department_id, course_id, import_id, assessment_kind, title, description,
+              (batch_id, department_id, course_id, elective_course_code, import_id, assessment_kind, title, description,
                academic_day_number, scheduled_date, duration_minutes, coding_question_count, mcq_question_count,
                passing_criteria, passing_percent, target_percent, proctoring_mode, topics_text, mock_source,
                status, validation_status, validation_issues_json)
-             VALUES (?, ?, ?, ?, 'COURSE_ASSESSMENT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, 'COURSE_ASSESSMENT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', ?, ?)`,
             [
               batchId,
               dept.id,
               assessCourseId,
+              assessElectiveCode,
               importId,
               `${assessCourse.courseName} Assessment (${dept.code})`,
               assessCourse.assessmentDetails,
@@ -724,6 +841,7 @@ export async function generateAutomatedBatchSchedulesInTx(
       } else {
         await insertCollegeSlot({
           courseId: primaryCourseId,
+          electiveCourseCode: dayElectiveCode,
           startTime: null,
           endTime: null,
           durationMinutes: 90,
@@ -740,6 +858,7 @@ export async function generateAutomatedBatchSchedulesInTx(
 
       await insertCollegeSlot({
         courseId: primaryCourseId,
+        electiveCourseCode: dayElectiveCode,
         startTime: null,
         endTime: null,
         durationMinutes: 60,
@@ -749,6 +868,37 @@ export async function generateAutomatedBatchSchedulesInTx(
         resources: [],
         sourceTag: 'SYLLABUS_DERIVED',
       });
+
+      // Elective Fallback Contest Practice Option (Overview Row 6: unregistered students practice contests)
+      if (dayElectiveCode) {
+        const fbCode = `FALLBACK::${dayElectiveCode}`;
+        await insertCollegeSlot({
+          courseId: primaryCourseId,
+          electiveCourseCode: fbCode,
+          overrideSlotOrder: 20,
+          startTime: null,
+          endTime: null,
+          durationMinutes: 120,
+          itemType: 'CODING_PRACTICE',
+          title: `Contest Practice Track (Elective Free Slot — Day ${day})`,
+          description: `Not registered for ${dayElectiveCode}: complete competitive contest problem sets, upsolve previous weekly contests, and drill core DSA patterns.`,
+          resources: [],
+          sourceTag: 'WORKBOOK_RESOURCE',
+        });
+        await insertCollegeSlot({
+          courseId: primaryCourseId,
+          electiveCourseCode: fbCode,
+          overrideSlotOrder: 21,
+          startTime: null,
+          endTime: null,
+          durationMinutes: 60,
+          itemType: 'COMPANY_PROBLEM',
+          title: `Weak-Topic & Contest Upsolving Session — Day ${day}`,
+          description: `Review weak topics across common core subjects (DSA, DAA, DBMS, OS, CN) and timed coding drills.`,
+          resources: [],
+          sourceTag: 'SYLLABUS_DERIVED',
+        });
+      }
 
       const isSaturday = cal.dayOfWeek === 6;
       const isMonthlyDay = day > 0 && (day % 24 === 0 || day === maxAcademicDay);
@@ -778,66 +928,49 @@ export async function generateAutomatedBatchSchedulesInTx(
         sourceTag: deptAptitudeCourse ? 'WORKBOOK_RESOURCE' : 'SYLLABUS_DERIVED',
       });
 
-      if (isSaturday && !scheduledAptitudeDates.has(`SAT::${cal.dateStr}`)) {
-        scheduledAptitudeDates.add(`SAT::${cal.dateStr}`);
-        const aptTopicId = await ensureTopicIdInTx(conn, 'Aptitude Excellence');
-        const mcqs = buildOriginalMcqBatch(
-          ['Quantitative Aptitude', 'Logical Reasoning', 'Verbal Ability', 'Data Interpretation'],
-          30,
-          'AMCAT / PrepInsta Aptitude',
+      // Generate & store 10 verified daily aptitude practice MCQs once per batch academic day
+      if (!scheduledAptitudeDates.has(`DAILY::${day}`)) {
+        scheduledAptitudeDates.add(`DAILY::${day}`);
+        const aptTopicId = await ensureTopicIdInTx(conn, dailyAptitude.topicName);
+        const dailyMcqs = buildOriginalMcqBatch(
+          [dailyAptitude.topicName],
+          10,
+          `Daily Aptitude Practice — Day ${day} (${dailyAptitude.topicName})`,
           'APTITUDE',
+          { seedOffset: day * 31 },
         );
-        const valResult = summarizeValidationIssues(validateMcqBatchSpecs(mcqs, 30));
-        if (valResult.validationStatus === 'FLAGGED') flaggedAssessmentsCount++;
-
-        const aRes = await executeStatement(
-          conn,
-          `INSERT INTO assessments
-            (batch_id, department_id, course_id, import_id, assessment_kind, title, description,
-             academic_day_number, scheduled_date, duration_minutes, coding_question_count, mcq_question_count,
-             passing_criteria, passing_percent, target_percent, proctoring_mode, topics_text, mock_source,
-             status, validation_status, validation_issues_json)
-           VALUES (?, NULL, ?, ?, 'SATURDAY_APTITUDE', ?, ?, ?, ?, 30, 0, 30, '70%', 70.00, 85.00,
-                   'College Moodle quiz with Safe Exam Browser, faculty invigilation in the lab',
-                   'Quantitative Aptitude, Logical Reasoning, Verbal Ability, Data Interpretation',
-                   'AMCAT / PrepInsta', 'PENDING_APPROVAL', ?, ?)`,
-          [
-            batchId,
-            aptCourseId,
-            importId,
-            `Saturday Aptitude Test — Week ${cal.weekNumber} (Day ${day})`,
-            'Weekly Saturday 30-question timed aptitude assessment (30 min). Pass: 70%, Target: 85%.',
-            day,
-            cal.dateStr,
-            valResult.validationStatus,
-            valResult.issues.length > 0 ? JSON.stringify(valResult.issues) : null,
-          ],
-        );
-        const assessmentId = Number(aRes.insertId);
-        assessmentsScheduled++;
-        if (mcqs.length > 0) {
-          const ph = mcqs.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYSTEM', 'APPROVED')").join(', ');
-          const paramsArr: unknown[] = [];
-          for (const m of mcqs) {
-            paramsArr.push(
+        if (dailyMcqs.length > 0) {
+          const ph = dailyMcqs
+            .map(() => "(?, ?, ?, 'DAILY_APTITUDE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYSTEM', 'APPROVED')")
+            .join(', ');
+          const dParams: unknown[] = [];
+          for (const m of dailyMcqs) {
+            const pHash = crypto.createHash('sha256').update(m.questionText.trim().toLowerCase()).digest('hex');
+            dParams.push(
               aptTopicId,
+              dailyAptitude.subtopicSlug,
+              dailyAptitude.topicName,
+              day,
+              cal.weekNumber,
               batchId,
               aptCourseId,
-              assessmentId,
               m.difficulty,
               m.questionText,
               JSON.stringify(m.options),
               m.correctOptionIndex,
               m.explanation,
+              pHash,
               m.sourceReference,
             );
           }
           await executeStatement(
             conn,
             `INSERT INTO mcq_questions
-              (topic_id, batch_id, course_id, assessment_id, difficulty, question_text, options_json, correct_option_index, explanation, source_reference, created_by_source, review_status)
+              (topic_id, subtopic_slug, subtopic_name, scope_type, academic_day_number, week_number,
+               batch_id, course_id, difficulty, question_text, options_json, correct_option_index,
+               explanation, prompt_hash, source_reference, created_by_source, review_status)
              VALUES ${ph}`,
-            paramsArr,
+            dParams,
           );
         }
       }
@@ -846,11 +979,13 @@ export async function generateAutomatedBatchSchedulesInTx(
         scheduledAptitudeDates.add(`MON::${cal.dateStr}`);
         const monthIdx = Math.max(1, Math.round(day / 24));
         const aptTopicId = await ensureTopicIdInTx(conn, 'Aptitude Excellence');
+        const cumulativeTopics = getCumulativeAptitudeTopicsUpToWeek(cal.weekNumber);
         const mcqs = buildOriginalMcqBatch(
-          ['Quantitative Aptitude', 'Logical Reasoning', 'Verbal & DI', 'Aptitude Speed Drills'],
+          cumulativeTopics,
           60,
           'AMCAT / PrepInsta Monthly Mock',
           'APTITUDE',
+          { seedOffset: day * 13 },
         );
         const valResult = summarizeValidationIssues(validateMcqBatchSpecs(mcqs, 60));
         if (valResult.validationStatus === 'FLAGGED') flaggedAssessmentsCount++;
@@ -933,7 +1068,7 @@ export async function generateAutomatedBatchSchedulesInTx(
       homeStudyPlansCreated++;
 
       if (homeTasks.length > 0) {
-        const htPh = homeTasks.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+        const htPh = homeTasks.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
         const htParams: unknown[] = [];
         for (let idx = 0; idx < homeTasks.length; idx++) {
           const ht = homeTasks[idx]!;
@@ -942,6 +1077,7 @@ export async function generateAutomatedBatchSchedulesInTx(
             batchId,
             dept.id,
             primaryCourseId,
+            dayElectiveCode,
             day,
             idx + 1,
             ht.taskType,
@@ -951,17 +1087,136 @@ export async function generateAutomatedBatchSchedulesInTx(
             ht.durationMinutes,
             toJsonResourceArray(ht.resources),
             ht.sourceTag,
+            ht.provenanceNote.slice(0, 255),
           );
         }
         await executeStatement(
           conn,
           `INSERT INTO home_study_tasks
-            (home_study_plan_id, batch_id, department_id, course_id, academic_day_number, task_order,
-             task_type, title, description, topic_name, duration_minutes, resources_json, source_tag)
+            (home_study_plan_id, batch_id, department_id, course_id, elective_course_code, academic_day_number, task_order,
+             task_type, title, description, topic_name, duration_minutes, resources_json, source_tag, provenance_note)
            VALUES ${htPh}`,
           htParams,
         );
       }
+
+      if (dayElectiveCode) {
+        const fbCode = `FALLBACK::${dayElectiveCode}`;
+        const fbTasks = [
+          {
+            type: 'CODING_PROBLEM',
+            order: 20,
+            title: `Home Contest Practice (Elective Opt-Out Track — Day ${day})`,
+            desc: `Solve 3 timed DSA contest problems (1 Easy, 2 Medium) to compensate for ${dayElectiveCode} slot.`,
+            dur: 180,
+          },
+          {
+            type: 'REVISION',
+            order: 21,
+            title: `Core CS & Weak-Topic Revision — Day ${day}`,
+            desc: `Review weak topics in Arrays, Graphs, DBMS SQL, and OS concurrency + solve 10 Aptitude practice Qs.`,
+            dur: 150,
+          },
+        ];
+        for (const ft of fbTasks) {
+          await executeStatement(
+            conn,
+            `INSERT INTO home_study_tasks
+              (home_study_plan_id, batch_id, department_id, course_id, elective_course_code, academic_day_number, task_order,
+               task_type, title, description, topic_name, duration_minutes, resources_json, source_tag, provenance_note)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'GENERATED_HOME_COMPLEMENT', ?)`,
+            [
+              homePlanId,
+              batchId,
+              dept.id,
+              primaryCourseId,
+              fbCode,
+              day,
+              ft.order,
+              ft.type,
+              ft.title,
+              ft.desc,
+              `Contest Practice (${dayElectiveCode} Alternative)`,
+              ft.dur,
+              `Home Study Contest-Practice Complement for Day ${day} (Unregistered Elective Slot)`,
+            ],
+          );
+        }
+      }
+    }
+  }
+
+  // 4.5. Generate Saturday Aptitude Tests (APS) for EVERY calendar Saturday in the academic span
+  // (works regardless of whether technical classes run on Saturday or Day 5 landed on Friday)
+  const fallbackAptCourse = parsed.courses.find((c) => /aptitude|23GN04C|quantitative|aps/i.test(c.courseName));
+  const fallbackAptCourseId = fallbackAptCourse
+    ? courseIdByKey.get(fallbackAptCourse.canonicalKey) ?? null
+    : null;
+  for (const sat of saturdayWindows) {
+    if (scheduledAptitudeDates.has(`SAT::${sat.saturdayDateStr}`)) continue;
+    scheduledAptitudeDates.add(`SAT::${sat.saturdayDateStr}`);
+
+    const aptTopicId = await ensureTopicIdInTx(conn, 'Aptitude Excellence');
+    const weekAptTopics = getAptitudeTopicsForWeek(sat.weekNumber);
+    const mcqs = buildOriginalMcqBatch(
+      weekAptTopics,
+      30,
+      `Saturday Aptitude Week ${sat.weekNumber}`,
+      'APTITUDE',
+      { seedOffset: sat.weekNumber * 23 },
+    );
+    const valResult = summarizeValidationIssues(validateMcqBatchSpecs(mcqs, 30));
+    if (valResult.validationStatus === 'FLAGGED') flaggedAssessmentsCount++;
+
+    const aRes = await executeStatement(
+      conn,
+      `INSERT INTO assessments
+        (batch_id, department_id, course_id, import_id, assessment_kind, title, description,
+         academic_day_number, scheduled_date, duration_minutes, coding_question_count, mcq_question_count,
+         passing_criteria, passing_percent, target_percent, proctoring_mode, topics_text, mock_source,
+         status, validation_status, validation_issues_json)
+       VALUES (?, NULL, ?, ?, 'SATURDAY_APTITUDE', ?, ?, ?, ?, 30, 0, 30, '70%', 70.00, 85.00,
+               'College Moodle quiz with Safe Exam Browser, faculty invigilation in the lab',
+               ?, 'AMCAT / PrepInsta', 'PENDING_APPROVAL', ?, ?)`,
+      [
+        batchId,
+        fallbackAptCourseId,
+        importId,
+        `Saturday Aptitude Test — Week ${sat.weekNumber} (${sat.saturdayDateStr})`,
+        'Weekly Saturday 30-question timed aptitude assessment (30 min). Pass: 70%, Target: 85%.',
+        sat.anchorAcademicDay,
+        sat.saturdayDateStr,
+        weekAptTopics.join(', ').slice(0, 500),
+        valResult.validationStatus,
+        valResult.issues.length > 0 ? JSON.stringify(valResult.issues) : null,
+      ],
+    );
+    const assessmentId = Number(aRes.insertId);
+    assessmentsScheduled++;
+    if (mcqs.length > 0) {
+      const ph = mcqs.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYSTEM', 'APPROVED')").join(', ');
+      const paramsArr: unknown[] = [];
+      for (const m of mcqs) {
+        paramsArr.push(
+          aptTopicId,
+          batchId,
+          fallbackAptCourseId,
+          assessmentId,
+          m.difficulty,
+          m.questionText,
+          JSON.stringify(m.options),
+          m.correctOptionIndex,
+          m.explanation,
+          m.sourceReference,
+        );
+      }
+      await executeStatement(
+        conn,
+        `INSERT INTO mcq_questions
+          (topic_id, batch_id, course_id, assessment_id, difficulty, question_text, options_json, correct_option_index, explanation, source_reference, created_by_source, review_status)
+         VALUES ${ph}`,
+        paramsArr,
+      );
     }
   }
 
@@ -1004,17 +1259,19 @@ export async function generateAutomatedBatchSchedulesInTx(
 
     const codingSpecs: GeneratedCodingProblemSpec[] = [];
     const seenCodingTitles = new Set<string>();
+    const seenSignatures = new Set<string>();
     const contestValidationIssues: string[] = [];
 
     for (let sIdx = 0; sIdx < difficultySlots.length; sIdx++) {
       const diff = difficultySlots[sIdx]!;
       const topicForSlot = weekTopics[sIdx % Math.max(1, weekTopics.length)] ?? primaryWeekTopic;
-      const spec = buildOriginalCodingProblem(
-        `${topicForSlot} [W${win.weekNumber}-S${sIdx + 1}]`,
-        diff,
-      );
+      const spec = buildOriginalCodingProblem(topicForSlot, diff, {
+        slotIndex: sIdx,
+        weekNumber: win.weekNumber,
+        usedSignatures: seenSignatures,
+      });
       contestValidationIssues.push(
-        ...validateCodingQuestionSpec(spec, seenCodingTitles, topicForSlot),
+        ...validateCodingQuestionSpec(spec, seenCodingTitles, topicForSlot, seenSignatures),
       );
       codingSpecs.push(spec);
     }
@@ -1024,6 +1281,7 @@ export async function generateAutomatedBatchSchedulesInTx(
       WEEKLY_AUTO_CONTEST_COMPOSITION.TOTAL_MCQ_QUESTIONS,
       `Week ${win.weekNumber} Syllabus`,
       'TECHNICAL',
+      { seedOffset: win.weekNumber * 19 },
     );
     contestValidationIssues.push(
       ...validateMcqBatchSpecs(mcqs, WEEKLY_AUTO_CONTEST_COMPOSITION.TOTAL_MCQ_QUESTIONS),

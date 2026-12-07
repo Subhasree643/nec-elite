@@ -9,6 +9,7 @@ import { StudentsManagementPage } from './features/shared/StudentsManagementPage
 import { ExcelImportPage } from './features/shared/ExcelImportPage';
 import { TimetableCalendarPage } from './features/shared/TimetableCalendarPage';
 import { AdminDashboardPage } from './features/admin/AdminDashboardPage';
+import { AdminProfilePage } from './features/admin/AdminProfilePage';
 import { BatchesDepartmentsPage } from './features/admin/BatchesDepartmentsPage';
 import { CoordinatorsPage } from './features/admin/CoordinatorsPage';
 import { ContestsManagementPage } from './features/admin/ContestsManagementPage';
@@ -84,6 +85,7 @@ export function App() {
               <Route path="contests" element={<ContestsManagementPage />} />
               <Route path="invigilation" element={<InvigilatorDashboardPage rolePrefix="admin" />} />
               <Route path="login-activity" element={<StudentLoginActivityPage />} />
+              <Route path="profile" element={<AdminProfilePage />} />
               <Route path="audit-logs" element={<Navigate to="/admin/login-activity" replace />} />
             </Route>
 

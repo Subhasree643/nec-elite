@@ -15,7 +15,8 @@ export interface HomeStudyTaskBlueprint {
   topicName: string;
   durationMinutes: number;
   resources: ParsedResourceItem[];
-  sourceTag: 'WORKBOOK_RESOURCE' | 'SYLLABUS_DERIVED';
+  sourceTag: 'WORKBOOK_RESOURCE' | 'GENERATED_HOME_COMPLEMENT';
+  provenanceNote: string;
 }
 
 interface TopicPracticeCatalogEntry {
@@ -503,75 +504,99 @@ export function buildTopicSpecificHomeStudyTasks(params: {
     )
     .join('\n\n');
 
+  const originLabel = primaryCourse
+    ? `Home Study Complement (5–6h) for Day ${academicDayNumber}: ${primaryCourse.courseName} — ${shortTopic}`
+    : `Home Study Complement (5–6h) for Day ${academicDayNumber}: ${shortTopic}`;
+
   return [
     {
       taskType: 'REVISION',
-      title: `A. Concept Revision — ${shortTopic}`,
+      title: `Concept Revision — ${shortTopic}`,
       description: [
-        `Key Concepts & Complexity: ${catalog.revisionPoints}`,
-        `Day ${academicDayNumber} Syllabus Focus: ${dayTopics.join(' • ')}`,
+        `Learning Objective: ${catalog.revisionPoints}`,
+        `College Syllabus Source (Day ${academicDayNumber}): ${dayTopics.join(' • ')}`,
+        `Expected Outcome: Summarize invariants, edge cases, and time/space bounds without notes.`,
       ].join('\n'),
       topicName: primaryRawTopic,
       durationMinutes: 45,
       resources: [],
-      sourceTag: 'SYLLABUS_DERIVED',
+      sourceTag: 'GENERATED_HOME_COMPLEMENT',
+      provenanceNote: originLabel,
     },
     {
       taskType: 'ONLINE_RESOURCE',
       title:
         wbOnline.length > 0
-          ? `B. Deeper Technical Understanding — ${shortTopic} (Workbook Modules)`
-          : `B. Deeper Technical Understanding — ${shortTopic}`,
-      description: `${catalog.deeperUnderstanding}\nStudy ${wbOnline.length > 0 ? 'the workbook-assigned modules' : 'the topic-matched course reference'} to compare brute-force vs optimal approaches.`,
+          ? `Deep-Dive Online Study — ${shortTopic} (Workbook Modules)`
+          : `Deep-Dive Online Study — ${shortTopic}`,
+      description: [
+        `Learning Objective: ${catalog.deeperUnderstanding}`,
+        `Practical Activity: Complete the linked ${wbOnline.length > 0 ? 'workbook course module(s)' : 'verified topic-matched reference'} and compare brute-force vs optimal approaches.`,
+        `Expected Outcome: Derive the optimal solution intuition cleanly.`,
+      ].join('\n'),
       topicName: primaryRawTopic,
       durationMinutes: 55,
       resources: wbOnline.length > 0 ? wbOnline : catalog.onlineCourses,
-      sourceTag: wbOnline.length > 0 ? 'WORKBOOK_RESOURCE' : 'SYLLABUS_DERIVED',
+      sourceTag: wbOnline.length > 0 ? 'WORKBOOK_RESOURCE' : 'GENERATED_HOME_COMPLEMENT',
+      provenanceNote: originLabel,
     },
     {
       taskType: 'COMPANY_PROBLEM',
       title:
         wbCompany.length > 0
-          ? `C. Interview-Oriented Learning — ${shortTopic} (Workbook Company Sets)`
-          : `C. Interview-Oriented Learning — ${shortTopic}`,
-      description: `Interview Patterns: ${catalog.interviewPatterns}\nSolve the linked company-tagged questions and prepare answers for common follow-up constraints.`,
+          ? `Interview-Oriented Practice — ${shortTopic} (Workbook Company Sets)`
+          : `Interview-Oriented Practice — ${shortTopic}`,
+      description: [
+        `Why Needed for Placements: ${catalog.interviewPatterns}`,
+        `Practical Activity: Solve the linked company-tagged questions and prepare answers for common follow-up constraints.`,
+        `Expected Outcome: Pass constraints cleanly on first dry run and articulate complexity tradeoffs.`,
+      ].join('\n'),
       topicName: primaryRawTopic,
       durationMinutes: 60,
       resources: wbCompany.length > 0 ? wbCompany : catalog.companyProblems,
-      sourceTag: wbCompany.length > 0 ? 'WORKBOOK_RESOURCE' : 'SYLLABUS_DERIVED',
+      sourceTag: wbCompany.length > 0 ? 'WORKBOOK_RESOURCE' : 'GENERATED_HOME_COMPLEMENT',
+      provenanceNote: originLabel,
     },
     {
       taskType: 'CODING_PROBLEM',
       title:
         wbCoding.length > 0
-          ? `D. Coding Practice — ${shortTopic} (${wbCoding.length} Workbook Problem${wbCoding.length === 1 ? '' : 's'})`
-          : `D. Coding Practice (Easy → Medium → Hard) — ${shortTopic}`,
-      description:
+          ? `Independent Coding Drill — ${shortTopic} (${wbCoding.length} Workbook Problem${wbCoding.length === 1 ? '' : 's'})`
+          : `Independent Coding Drill (Easy → Medium → Hard) — ${shortTopic}`,
+      description: [
         wbCoding.length > 0
-          ? `Implement clean, edge-case-tested solutions for the assigned ${shortTopic} workbook problems and verify time/space bounds.`
-          : `Progress sequentially from Easy to Hard on ${shortTopic} problems, testing boundary and stress inputs.`,
+          ? `Practical Activity: Implement clean, edge-case-tested solutions for the assigned ${shortTopic} workbook problems and verify time/space bounds.`
+          : `Practical Activity: Progress sequentially from Easy to Hard on ${shortTopic} problems, testing boundary and stress inputs.`,
+        `Expected Outcome: 100% pass on boundary inputs (N=1, duplicates, max constraints).`,
+      ].join('\n'),
       topicName: primaryRawTopic,
       durationMinutes: 90,
       resources: wbCoding.length > 0 ? wbCoding : catalog.codingProgression,
-      sourceTag: wbCoding.length > 0 ? 'WORKBOOK_RESOURCE' : 'SYLLABUS_DERIVED',
+      sourceTag: wbCoding.length > 0 ? 'WORKBOOK_RESOURCE' : 'GENERATED_HOME_COMPLEMENT',
+      provenanceNote: originLabel,
     },
     {
       taskType: 'PRACTICE',
-      title: `E. Technical Interview Preparation — ${shortTopic}`,
-      description: `Mock Explanation Exercise: ${catalog.interviewPrepPrompt}\nCompare trade-offs against alternative approaches and articulate why your chosen structure works best.`,
+      title: `Mock Interview Explanation — ${shortTopic}`,
+      description: [
+        `Why Needed for Interviews: ${catalog.interviewPrepPrompt}`,
+        `Expected Outcome: Explain problem approach, complexity, and edge-case proofs clearly in under 5 minutes.`,
+      ].join('\n'),
       topicName: primaryRawTopic,
       durationMinutes: 40,
       resources: [],
-      sourceTag: 'SYLLABUS_DERIVED',
+      sourceTag: 'GENERATED_HOME_COMPLEMENT',
+      provenanceNote: originLabel,
     },
     {
       taskType: 'CONCEPTUAL_MCQ',
-      title: `F. Topic-Based MCQs — ${shortTopic} (5 Interview Check Questions)`,
+      title: `Self-Check Concept Drill — ${shortTopic} (5 Questions)`,
       description: mcqFormattedLines,
       topicName: primaryRawTopic,
       durationMinutes: 40,
       resources: [],
-      sourceTag: 'SYLLABUS_DERIVED',
+      sourceTag: 'GENERATED_HOME_COMPLEMENT',
+      provenanceNote: originLabel,
     },
   ];
 }

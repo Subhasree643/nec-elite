@@ -25,12 +25,14 @@ interface LoginUserRow extends RowDataPacket {
   email: string;
   password_hash: string;
   full_name: string;
+  avatar_data: string | null;
   role: UserRole;
-  status: 'PENDING_APPROVAL' | 'ACTIVE' | 'INACTIVE' | 'LOCKED';
+  status: 'PENDING_APPROVAL' | 'ACTIVE' | 'INACTIVE';
   must_change_password: number;
   is_test_account: number;
   student_id: number | null;
   roll_number: string | null;
+  phone: string | null;
   batch_id: number | null;
 }
 
@@ -62,8 +64,8 @@ export async function loginUser(
   const pool = getPool();
   const rows = await queryRows<LoginUserRow>(
     pool,
-    `SELECT u.id, u.email, u.password_hash, u.full_name, u.role, u.status, u.must_change_password, u.is_test_account,
-            s.id AS student_id, s.roll_number, sba.batch_id
+    `SELECT u.id, u.email, u.password_hash, u.full_name, u.avatar_data, u.role, u.status, u.must_change_password, u.is_test_account,
+            s.id AS student_id, s.roll_number, s.phone, sba.batch_id
      FROM users u
      LEFT JOIN students s ON s.user_id = u.id AND s.deleted_at IS NULL
      LEFT JOIN student_batch_assignments sba ON sba.student_id = s.id AND sba.is_current = 1
@@ -133,12 +135,14 @@ export async function loginUser(
     id: Number(userRow.id),
     email: userRow.email,
     fullName: userRow.full_name,
+    avatarData: userRow.avatar_data ?? null,
     role: userRow.role,
     status: userRow.status,
     mustChangePassword: Boolean(userRow.must_change_password),
     isTestAccount: Boolean(userRow.is_test_account),
     studentId: userRow.student_id ? Number(userRow.student_id) : null,
     rollNumber: userRow.roll_number ?? null,
+    phone: userRow.phone ?? null,
     batchId: userRow.batch_id ? Number(userRow.batch_id) : null,
     assignedBatchIds,
   };
@@ -460,4 +464,105 @@ export async function resetPasswordWithCode(
 
     return { reset: true };
   });
+}
+
+export async function getAuthenticatedUserProfile(userId: number): Promise<AuthUser> {
+  const pool = getPool();
+  const rows = await queryRows<LoginUserRow>(
+    pool,
+    `SELECT u.id, u.email, '' AS password_hash, u.full_name, u.avatar_data, u.role, u.status,
+            u.must_change_password, u.is_test_account,
+            s.id AS student_id, s.roll_number, s.phone, sba.batch_id
+     FROM users u
+     LEFT JOIN students s ON s.user_id = u.id AND s.deleted_at IS NULL
+     LEFT JOIN student_batch_assignments sba ON sba.student_id = s.id AND sba.is_current = 1
+     WHERE u.id = ? AND u.deleted_at IS NULL
+     LIMIT 1`,
+    [userId],
+  );
+  const row = rows[0];
+  if (!row) {
+    throw new UnauthorizedError('User not found');
+  }
+  let assignedBatchIds: number[] = [];
+  if (row.role === 'COORDINATOR') {
+    const batchRows = await queryRows<RowDataPacket & { batch_id: number }>(
+      pool,
+      'SELECT batch_id FROM batch_coordinators WHERE coordinator_id = ?',
+      [row.id],
+    );
+    assignedBatchIds = batchRows.map((r) => Number(r.batch_id));
+  }
+  return {
+    id: Number(row.id),
+    email: row.email,
+    fullName: row.full_name,
+    avatarData: row.avatar_data ?? null,
+    role: row.role,
+    status: (row.status as string) === 'LOCKED' ? USER_STATUS.INACTIVE : row.status,
+    mustChangePassword: Boolean(row.must_change_password),
+    isTestAccount: Boolean(row.is_test_account),
+    studentId: row.student_id ? Number(row.student_id) : null,
+    rollNumber: row.roll_number ?? null,
+    phone: row.phone ?? null,
+    batchId: row.batch_id ? Number(row.batch_id) : null,
+    assignedBatchIds,
+  };
+}
+
+export async function updateUserProfile(
+  actor: RequestUser,
+  body: {
+    fullName?: string;
+    phone?: string | null;
+    avatarData?: string | null;
+  },
+  ipAddress: string | null,
+): Promise<AuthUser> {
+  await withTransaction(async (conn) => {
+    const userUpdates: string[] = [];
+    const userParams: unknown[] = [];
+
+    if (body.fullName !== undefined && body.fullName.trim().length >= 2) {
+      userUpdates.push('full_name = ?');
+      userParams.push(body.fullName.trim());
+    }
+    if (body.avatarData !== undefined) {
+      userUpdates.push('avatar_data = ?');
+      userParams.push(body.avatarData ?? null);
+    }
+    if (userUpdates.length > 0) {
+      await executeStatement(conn, `UPDATE users SET ${userUpdates.join(', ')} WHERE id = ?`, [
+        ...userParams,
+        actor.id,
+      ]);
+    }
+
+    if (body.phone !== undefined && actor.studentId) {
+      const normalizedPhone =
+        body.phone && body.phone.trim().length > 0 ? body.phone.trim() : null;
+      await executeStatement(
+        conn,
+        'UPDATE students SET phone = ?, version = version + 1 WHERE id = ?',
+        [normalizedPhone, actor.studentId],
+      );
+    }
+
+    await recordAuditLog(conn, {
+      actorId: actor.id,
+      actorRole: actor.role,
+      action: 'AUTH_PROFILE_UPDATED',
+      entityType: 'USER',
+      entityId: actor.id,
+      details: {
+        updatedFullName: body.fullName !== undefined,
+        updatedPhone: body.phone !== undefined,
+        updatedAvatar: body.avatarData !== undefined,
+        removedAvatar: body.avatarData === null,
+      },
+      ipAddress,
+    });
+  });
+
+  return getAuthenticatedUserProfile(actor.id);
 }
